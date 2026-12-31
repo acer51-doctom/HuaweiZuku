@@ -2,6 +2,7 @@ package moe.shizuku.manager.home
 
 import android.content.DialogInterface
 import android.content.Intent
+import android.content.SharedPreferences
 import android.os.Bundle
 import android.os.Process
 import android.text.method.LinkMovementMethod
@@ -12,6 +13,7 @@ import android.view.MenuItem
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import moe.shizuku.manager.R
 import moe.shizuku.manager.ShizukuSettings
+import moe.shizuku.manager.adb.LocalAdbRecoveryService
 import moe.shizuku.manager.app.AppBarActivity
 import moe.shizuku.manager.databinding.AboutDialogBinding
 import moe.shizuku.manager.databinding.HomeActivityBinding
@@ -36,6 +38,13 @@ abstract class HomeActivity : AppBarActivity() {
 
     private val binderDeadListener = Shizuku.OnBinderDeadListener {
         checkServerStatus()
+    }
+
+    // Recovery can be stopped from its notification while this screen stays resumed.
+    private val preferenceListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+        if (key == LocalAdbRecoveryService.KEY_ENABLED || key == HuaweiRecoveryViewHolder.KEY_DISMISSED) {
+            adapter.updateData()
+        }
     }
 
     private val homeModel by viewModels { HomeViewModel() }
@@ -69,10 +78,12 @@ abstract class HomeActivity : AppBarActivity() {
 
         Shizuku.addBinderReceivedListenerSticky(binderReceivedListener)
         Shizuku.addBinderDeadListener(binderDeadListener)
+        ShizukuSettings.getPreferences().registerOnSharedPreferenceChangeListener(preferenceListener)
     }
 
     override fun onResume() {
         super.onResume()
+        LocalAdbRecoveryService.ensureStarted(this)
         checkServerStatus()
     }
 
@@ -84,6 +95,7 @@ abstract class HomeActivity : AppBarActivity() {
         super.onDestroy()
         Shizuku.removeBinderReceivedListener(binderReceivedListener)
         Shizuku.removeBinderDeadListener(binderDeadListener)
+        ShizukuSettings.getPreferences().unregisterOnSharedPreferenceChangeListener(preferenceListener)
     }
 
     override fun onCreateOptionsMenu(menu: Menu): Boolean {
@@ -98,7 +110,7 @@ abstract class HomeActivity : AppBarActivity() {
                 binding.sourceCode.movementMethod = LinkMovementMethod.getInstance()
                 binding.sourceCode.text = getString(
                     R.string.about_view_source_code,
-                    "<b><a href=\"https://github.com/RikkaApps/Shizuku\">GitHub</a></b>"
+                    "<b><a href=\"https://github.com/acer51-doctom/Shizuku-huaweifix\">GitHub</a></b>"
                 ).toHtml()
                 binding.icon.setImageBitmap(
                     AppIconCache.getOrLoadBitmap(
@@ -121,6 +133,11 @@ abstract class HomeActivity : AppBarActivity() {
                 MaterialAlertDialogBuilder(this)
                     .setMessage(R.string.dialog_stop_message)
                     .setPositiveButton(android.R.string.ok) { _: DialogInterface?, _: Int ->
+                        // Turn off Huawei auto-recovery first, otherwise the service's
+                        // binder-dead listener would immediately relaunch the server.
+                        if (LocalAdbRecoveryService.isEnabled()) {
+                            LocalAdbRecoveryService.stop(this)
+                        }
                         try {
                             Shizuku.exit()
                         } catch (e: Throwable) {
