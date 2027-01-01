@@ -60,6 +60,10 @@ object HuaweiWirelessAdb {
 
     const val KEY_LAST_STATUS = "huawei_wireless_adb_last_status"
 
+    /** Result of [runShell]: the command's output and, when asked to wait for it,
+     * whether the server's binder arrived before the timeout. */
+    class ShellResult(val output: String, val binderUp: Boolean)
+
     fun isPaired(): Boolean = ShizukuSettings.getPreferences().getBoolean(KEY_PAIRED, false)
 
     /** Outcome of the last set-up or restart attempt, for the UI (and for debugging on
@@ -141,7 +145,7 @@ object HuaweiWirelessAdb {
      * Runs one shell command over wireless debugging. Works while the server is
      * down, as long as this network was trusted in the current boot.
      */
-    fun runShell(context: Context, command: String, holdUntilBinder: Boolean = false): String {
+    fun runShell(context: Context, command: String, holdUntilBinder: Boolean = false): ShellResult {
         check(isPaired()) { "not paired yet: start Huzuku over USB once" }
         check(isOnWifi(context)) { "not connected to Wi-Fi" }
 
@@ -158,13 +162,14 @@ object HuaweiWirelessAdb {
         for (port in WirelessAdbPort.candidates(context)) {
             try {
                 val output = StringBuilder()
+                var binderUp = false
                 AdbClient("127.0.0.1", port, key, 3_000, 5_000).use { client ->
                     client.connect()
                     client.shellCommand(command) { output.append(String(it)) }
-                    if (holdUntilBinder) Starter.awaitBinder()
+                    if (holdUntilBinder) binderUp = Starter.awaitBinder()
                 }
                 WirelessAdbPort.remember(port)
-                return output.toString()
+                return ShellResult(output.toString(), binderUp)
             } catch (e: Exception) {
                 last = e
             }

@@ -331,14 +331,15 @@ class LocalAdbRecoveryService : Service() {
             && HuaweiWirelessAdb.isOnWifi(this)
         ) {
             try {
-                val output = HuaweiWirelessAdb.runShell(this, command, holdUntilBinder)
-                if (holdUntilBinder) HuaweiWirelessAdb.recordStatus("restarted the server over wireless debugging")
-                return output
+                val result = HuaweiWirelessAdb.runShell(this, command, holdUntilBinder)
+                if (holdUntilBinder) recordRestart("wireless debugging", result.binderUp)
+                return result.output
             } catch (e: Exception) {
                 HuaweiWirelessAdb.recordStatus("wireless debugging unavailable (${e.message ?: e}), trying port $PORT")
             }
         }
         val output = ByteArrayOutputStream()
+        var binderUp = false
         val key = AdbKey(PreferenceAdbKeyStore(ShizukuSettings.getPreferences()), "Huzuku")
         AdbClient(
             "127.0.0.1",
@@ -353,12 +354,18 @@ class LocalAdbRecoveryService : Service() {
                     output.write(data, 0, minOf(data.size, 16_384 - output.size()))
                 }
             }
-            if (holdUntilBinder) Starter.awaitBinder()
+            if (holdUntilBinder) binderUp = Starter.awaitBinder()
         }
-        if (holdUntilBinder && HuaweiWirelessAdb.isApplicable()) {
-            HuaweiWirelessAdb.recordStatus("restarted the server over port $PORT")
-        }
+        if (holdUntilBinder && HuaweiWirelessAdb.isApplicable()) recordRestart("port $PORT", binderUp)
         return String(output.toByteArray(), StandardCharsets.UTF_8)
+    }
+
+    /** The supervise loop re-checks the binder itself; this only keeps the status honest. */
+    private fun recordRestart(via: String, binderUp: Boolean) {
+        HuaweiWirelessAdb.recordStatus(
+            if (binderUp) "restarted the server over $via"
+            else "sent the start command over $via, but the server did not come up within 10 s"
+        )
     }
 
     private suspend fun awaitWakeup(timeoutMs: Long) {
