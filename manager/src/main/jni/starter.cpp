@@ -2,6 +2,7 @@
 #include <cstdlib>
 #include <fcntl.h>
 #include <unistd.h>
+#include <poll.h>
 #include <dirent.h>
 #include <ctime>
 #include <cstring>
@@ -114,6 +115,13 @@ v_current = (uintptr_t) v + v_size - sizeof(char *); \
 }
 
 static void start_server(const char *path, const char *main_class, const char *process_name) {
+    // The child reports through this pipe once it has its own session. Until then
+    // it is still in the caller's process group, and if the starter exits first,
+    // adbd ends the shell session and kills that group, taking the child with it
+    // (seen on Huawei over wireless debugging: the server died before logging).
+    int sync_pipe[2];
+    bool have_pipe = pipe(sync_pipe) == 0;
+
     pid_t pid = fork();
     switch (pid) {
         case -1: {
@@ -123,6 +131,12 @@ static void start_server(const char *path, const char *main_class, const char *p
         case 0: {
             LOGD("child");
             setsid();
+            if (have_pipe) {
+                close(sync_pipe[0]);
+                char ready = 1;
+                write(sync_pipe[1], &ready, 1);
+                close(sync_pipe[1]);
+            }
             chdir("/");
             int fd = open("/dev/null", O_RDWR);
             if (fd != -1) {
@@ -134,6 +148,17 @@ static void start_server(const char *path, const char *main_class, const char *p
             run_server(path, main_class, process_name);
         }
         default: {
+            if (have_pipe) {
+                close(sync_pipe[1]);
+                struct pollfd pfd = {sync_pipe[0], POLLIN, 0};
+                if (poll(&pfd, 1, 2000) > 0) {
+                    char ready;
+                    read(sync_pipe[0], &ready, 1);
+                } else {
+                    printf("warn: server did not confirm its session in time\n");
+                }
+                close(sync_pipe[0]);
+            }
             printf("info: shizuku_server pid is %d\n", pid);
             printf("info: shizuku_starter exit with 0\n");
             exit(EXIT_SUCCESS);
