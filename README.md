@@ -20,7 +20,7 @@ Huzuku still works like normal Shizuku on non EMUI or HarmonyOS devices.
 
 On Huawei devices (EMUI and HarmonyOS before NEXT), the home screen shows a card that lets you turn on automatic recovery. While it is on, a foreground service watches the Huzuku server and, if it exits, reconnects to ADB on the device itself and starts it again. It tries two routes, in this order:
 
-1. **Wireless debugging** (Android 11 and later), encrypted and paired. Nothing is opened to the network.
+1. **Wireless debugging** (Android 11 and later). While it is on, the device listens on a TCP port on the Wi-Fi and advertises it over mDNS, like any device with wireless debugging on. Connections are TLS-encrypted and only paired keys are accepted, unlike port 5555.
 2. **Port 5555** (`127.0.0.1:5555`), only if you opened it with `adb tcpip 5555`.
 
 To stop it, use **Stop recovery** on the card or in the ongoing notification. If you hid the card, turn on **Settings > Startup > Show Huawei recovery card** to bring it back.
