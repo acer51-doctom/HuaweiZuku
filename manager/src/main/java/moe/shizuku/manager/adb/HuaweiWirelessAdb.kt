@@ -1,0 +1,287 @@
+package moe.shizuku.manager.adb
+
+import android.content.Context
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
+import android.os.Build
+import android.os.Parcel
+import android.os.ParcelFileDescriptor
+import android.os.SystemClock
+import android.provider.Settings
+import android.util.Log
+import moe.shizuku.manager.ShizukuSettings
+import moe.shizuku.manager.starter.Starter
+import moe.shizuku.manager.utils.HuaweiUtils
+import moe.shizuku.server.IShizukuService
+import rikka.shizuku.Shizuku
+import rikka.shizuku.ShizukuBinderWrapper
+import rikka.shizuku.SystemServiceHelper
+import java.security.SecureRandom
+
+/**
+ * Wireless debugging on Huawei (EMUI / HarmonyOS before NEXT, Android 11+ base).
+ *
+ * Huawei removed the "Allow wireless debugging on this network?" dialog and the
+ * pairing code screen, but kept the framework underneath. While the Huzuku server
+ * runs it has the shell's permissions, so it can do what the missing screens did:
+ *
+ * - trust the current Wi-Fi network (IAdbManager.allowWirelessDebugging), so that
+ *   switching wireless debugging on no longer snaps back off;
+ * - open a pairing session with a code we choose (IAdbManager.enablePairingByQrCode)
+ *   and pair this app's own key with it.
+ *
+ * After that the app can restart the server over ADB-over-TLS on its own, with no
+ * port 5555. Android 12 forgets trusted networks at boot (AOSP bug, fixed in
+ * Android 13, AOSP bug 236299256, not backported by Huawei), so the trust step
+ * has to run again after every reboot, once the server has been started over USB.
+ * Paired keys survive reboots, so pairing happens once.
+ */
+object HuaweiWirelessAdb {
+
+    private const val TAG = "HuaweiWirelessAdb"
+
+    private const val ADB_MANAGER = "android.debug.IAdbManager"
+    private const val ADB_MANAGER_STUB = "android.debug.IAdbManager\$Stub"
+
+    // Used when the generated Stub constants cannot be read. AOSP 11 and 12
+    // (and HarmonyOS 4.2) number IAdbManager methods the same way.
+    private const val TX_ALLOW_WIRELESS_DEBUGGING = 4
+    private const val TX_ENABLE_PAIRING_BY_QR_CODE = 9
+    private const val TX_GET_ADB_WIRELESS_PORT = 10
+    private const val TX_DISABLE_PAIRING = 11
+
+    private const val KEY_PAIRED = "huawei_wireless_adb_paired"
+    private const val PAIRING_SERVICE_NAME = "studio-huzuku"
+    private const val PAIRING_MIN_INTERVAL_MS = 60_000L
+
+    private val pairingLock = Any()
+    @Volatile
+    private var lastPairingAttempt = 0L
+
+    fun isApplicable(): Boolean =
+        HuaweiUtils.isHuawei() && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
+
+    fun isPaired(): Boolean = ShizukuSettings.getPreferences().getBoolean(KEY_PAIRED, false)
+
+    private fun setPaired(paired: Boolean) {
+        ShizukuSettings.getPreferences().edit().putBoolean(KEY_PAIRED, paired).apply()
+    }
+
+    fun isWirelessDebuggingOn(context: Context): Boolean =
+        Settings.Global.getInt(context.contentResolver, "adb_wifi_enabled", 0) == 1
+
+    fun isOnWifi(context: Context): Boolean {
+        val cm = context.getSystemService(ConnectivityManager::class.java)
+        val caps = cm.getNetworkCapabilities(cm.activeNetwork) ?: return false
+        return caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
+    }
+
+    private fun key() = AdbKey(PreferenceAdbKeyStore(ShizukuSettings.getPreferences()), "Huzuku")
+
+    /**
+     * Trusts the current Wi-Fi, switches wireless debugging on and pairs this app's
+     * key if needed. Needs the server running. Blocks for several seconds; call off
+     * the main thread. Returns a short status, throws with a readable message.
+     */
+    fun setUp(context: Context): String {
+        check(Shizuku.pingBinder()) { "Huzuku is not running" }
+        check(isOnWifi(context)) { "not connected to Wi-Fi" }
+
+        val bssids = currentBssids()
+        check(bssids.isNotEmpty()) { "could not read the Wi-Fi network's BSSID" }
+
+        // dumpsys lists other access points too; the right one is the one whose
+        // trust makes the setting stay on.
+        var trusted: String? = null
+        for (bssid in bssids) {
+            allowWirelessDebugging(bssid)
+            shell("settings put global adb_wifi_enabled 1")
+            if (waitFor(3_000L) { isWirelessDebuggingOn(context) }) {
+                trusted = bssid
+                break
+            }
+        }
+        checkNotNull(trusted) { "wireless debugging would not stay on for this network" }
+
+        var port = 0
+        waitFor(5_000L) { wirelessPort().also { port = it } > 0 }
+        if (port <= 0) port = WirelessAdbPort.candidates(context).firstOrNull() ?: 0
+        check(port > 0) { "wireless debugging is on but its port was not found" }
+        WirelessAdbPort.remember(port)
+
+        if (canConnect(port)) {
+            setPaired(true)
+            return "trusted this network, already paired"
+        }
+
+        pair(context, knownPort = port)
+        check(canConnect(port)) { "paired, but the TLS connection was still refused" }
+        setPaired(true)
+        return "trusted this network and paired"
+    }
+
+    /**
+     * Runs one shell command over wireless debugging. Works while the server is
+     * down, as long as this network was trusted in the current boot.
+     */
+    fun runShell(context: Context, command: String, holdUntilBinder: Boolean = false): String {
+        check(isPaired()) { "not paired yet: start Huzuku over USB once" }
+        check(isOnWifi(context)) { "not connected to Wi-Fi" }
+
+        if (!isWirelessDebuggingOn(context)) {
+            // Losing Wi-Fi switches it off; the trust survives within a boot.
+            Settings.Global.putInt(context.contentResolver, "adb_wifi_enabled", 1)
+            check(waitFor(2_000L) { isWirelessDebuggingOn(context) }) {
+                "wireless debugging would not stay on: this network is not trusted (after a reboot, start Huzuku over USB)"
+            }
+        }
+
+        val key = key()
+        var last: Exception? = null
+        for (port in WirelessAdbPort.candidates(context)) {
+            try {
+                val output = StringBuilder()
+                AdbClient("127.0.0.1", port, key, 3_000, 5_000).use { client ->
+                    client.connect()
+                    client.shellCommand(command) { output.append(String(it)) }
+                    if (holdUntilBinder) Starter.awaitBinder()
+                }
+                WirelessAdbPort.remember(port)
+                return output.toString()
+            } catch (e: Exception) {
+                last = e
+            }
+        }
+        throw last ?: IllegalStateException("wireless debugging port not found")
+    }
+
+    private fun canConnect(port: Int): Boolean = try {
+        AdbClient("127.0.0.1", port, key(), 3_000, 5_000).use { client ->
+            client.connect()
+            client.shellCommand("true", null)
+        }
+        true
+    } catch (e: Exception) {
+        Log.i(TAG, "TLS connection to port $port failed: $e")
+        false
+    }
+
+    /**
+     * Pairs this app's key. Only one pairing session may be open at a time: opening
+     * a second while one is waiting crashes system_server on Android 12 (FORTIFY:
+     * pthread_mutex_lock called on a destroyed mutex). Attempts are serialised and
+     * spaced at least a minute apart.
+     */
+    private fun pair(context: Context, knownPort: Int) {
+        synchronized(pairingLock) {
+            val now = SystemClock.elapsedRealtime()
+            check(lastPairingAttempt == 0L || now - lastPairingAttempt >= PAIRING_MIN_INTERVAL_MS) {
+                "pairing was tried less than a minute ago"
+            }
+            lastPairingAttempt = now
+
+            val before = WirelessAdbPort.scanLoopback().toSet()
+            val code = String.format("%06d", SecureRandom().nextInt(1_000_000))
+            adbCall("enablePairingByQrCode", TX_ENABLE_PAIRING_BY_QR_CODE) {
+                writeString(PAIRING_SERVICE_NAME)
+                writeString(code)
+            }
+            try {
+                val port = WirelessAdbPort.discover(context, AdbMdns.TLS_PAIRING, 3_000L)
+                    ?: (WirelessAdbPort.scanLoopback() - before - knownPort).firstOrNull()
+                    ?: error("the pairing port was not found")
+                val ok = AdbPairingClient("127.0.0.1", port, code, key()).use { it.start() }
+                check(ok) { "pairing was rejected" }
+                Log.i(TAG, "paired on port $port")
+            } catch (e: Exception) {
+                // Close our session so a later attempt never opens a second one.
+                try {
+                    adbCall("disablePairing", TX_DISABLE_PAIRING) {}
+                } catch (e2: Exception) {
+                    Log.w(TAG, "disablePairing", e2)
+                }
+                throw e
+            }
+        }
+    }
+
+    private fun allowWirelessDebugging(bssid: String) {
+        // allowWirelessDebugging(boolean alwaysAllow, String bssid)
+        adbCall("allowWirelessDebugging", TX_ALLOW_WIRELESS_DEBUGGING) {
+            writeInt(1)
+            writeString(bssid)
+        }
+    }
+
+    private fun wirelessPort(): Int = try {
+        adbCall("getAdbWirelessPort", TX_GET_ADB_WIRELESS_PORT, {}) { readInt() }
+    } catch (e: Exception) {
+        Log.w(TAG, "getAdbWirelessPort", e)
+        0
+    }
+
+    private fun adbCall(method: String, fallback: Int, write: Parcel.() -> Unit) {
+        adbCall(method, fallback, write) { }
+    }
+
+    private fun <T> adbCall(method: String, fallback: Int, write: Parcel.() -> Unit, read: Parcel.() -> T): T {
+        val binder = ShizukuBinderWrapper(SystemServiceHelper.getSystemService("adb"))
+        @Suppress("DEPRECATION")
+        val code = SystemServiceHelper.getTransactionCode(ADB_MANAGER_STUB, method) ?: fallback
+        val data = Parcel.obtain()
+        val reply = Parcel.obtain()
+        try {
+            data.writeInterfaceToken(ADB_MANAGER)
+            data.write()
+            binder.transact(code, data, reply, 0)
+            reply.readException()
+            return reply.read()
+        } finally {
+            data.recycle()
+            reply.recycle()
+        }
+    }
+
+    /**
+     * BSSIDs in `dumpsys wifi`, most frequent first. Huawei masks BSSIDs in the
+     * usual WifiInfo lines, but a few lines carry them in full.
+     */
+    private fun currentBssids(): List<String> {
+        val regex = Regex("bssid[=: ]+([0-9a-f]{2}(?::[0-9a-f]{2}){5})", RegexOption.IGNORE_CASE)
+        return regex.findAll(shell("dumpsys wifi"))
+            .map { it.groupValues[1].lowercase() }
+            .filter { it != "00:00:00:00:00:00" && it != "02:00:00:00:00:00" && it != "ff:ff:ff:ff:ff:ff" }
+            .groupingBy { it }.eachCount()
+            .entries.sortedByDescending { it.value }
+            .take(3)
+            .map { it.key }
+    }
+
+    /** Runs a command in the server's shell and returns its output. */
+    private fun shell(command: String): String {
+        val service = IShizukuService.Stub.asInterface(Shizuku.getBinder())
+            ?: error("Huzuku is not running")
+        val process = service.newProcess(arrayOf("sh", "-c", command), null, null)
+        try {
+            val output = ParcelFileDescriptor.AutoCloseInputStream(process.inputStream).use {
+                it.readBytes().toString(Charsets.UTF_8)
+            }
+            process.waitForTimeout(10, "SECONDS")
+            return output
+        } finally {
+            try {
+                process.destroy()
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    private inline fun waitFor(timeoutMs: Long, condition: () -> Boolean): Boolean {
+        val end = SystemClock.elapsedRealtime() + timeoutMs
+        while (SystemClock.elapsedRealtime() < end) {
+            if (condition()) return true
+            Thread.sleep(250)
+        }
+        return condition()
+    }
+}
