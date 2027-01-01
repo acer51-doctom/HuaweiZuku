@@ -16,6 +16,11 @@
             android:summary="@string/settings_show_huawei_recovery_card_summary"
             android:title="@string/settings_show_huawei_recovery_card" />
 
+        <Preference
+            android:key="forget_trusted_wifi"
+            android:persistent="false"
+            android:title="@string/settings_forget_trusted_wifi" />
+
     </PreferenceCategory>
 
     <PreferenceCategory

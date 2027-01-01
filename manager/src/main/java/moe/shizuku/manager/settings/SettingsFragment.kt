@@ -8,12 +8,14 @@ import android.util.TypedValue
 import android.view.LayoutInflater
 import android.view.ViewGroup
 import android.widget.FrameLayout
+import android.widget.Toast
 import androidx.appcompat.app.AppCompatDelegate
 import androidx.preference.*
 import androidx.recyclerview.widget.RecyclerView
 import moe.shizuku.manager.R
 import moe.shizuku.manager.ShizukuSettings
 import moe.shizuku.manager.ShizukuSettings.KEEP_START_ON_BOOT
+import moe.shizuku.manager.adb.HuaweiWirelessAdb
 import moe.shizuku.manager.adb.LocalAdbRecoveryService
 import moe.shizuku.manager.app.ThemeHelper
 import moe.shizuku.manager.app.ThemeHelper.KEY_BLACK_NIGHT_THEME
@@ -62,6 +64,22 @@ class SettingsFragment : PreferenceFragmentCompat() {
                     context.packageManager.isComponentEnabled(componentName) == newValue
                 } else false
             }
+
+        val forgetWifiPreference: Preference = findPreference("forget_trusted_wifi")!!
+        forgetWifiPreference.isVisible = HuaweiWirelessAdb.isApplicable()
+        fun updateForgetWifiSummary() {
+            val count = HuaweiWirelessAdb.trustedNetworks().size
+            forgetWifiPreference.isEnabled = count > 0
+            forgetWifiPreference.summary = if (count > 0) getString(R.string.settings_forget_trusted_wifi_summary, count)
+            else getString(R.string.settings_forget_trusted_wifi_none)
+        }
+        updateForgetWifiSummary()
+        forgetWifiPreference.setOnPreferenceClickListener {
+            HuaweiWirelessAdb.forgetTrustedNetworks()
+            updateForgetWifiSummary()
+            Toast.makeText(context, R.string.settings_forget_trusted_wifi_done, Toast.LENGTH_LONG).show()
+            true
+        }
 
         huaweiCardPreference.isVisible = LocalAdbRecoveryService.isApplicable()
         huaweiCardPreference.isChecked = !HuaweiRecoveryViewHolder.isDismissed()

@@ -20,7 +20,7 @@ Huzuku still works like normal Shizuku on non EMUI or HarmonyOS devices.
 
 On Huawei devices (EMUI and HarmonyOS before NEXT), the home screen shows a card that lets you turn on automatic recovery. While it is on, a foreground service watches the Huzuku server and, if it exits, reconnects to ADB on the device itself and starts it again. It tries two routes, in this order:
 
-1. **Wireless debugging** (Android 11 and later). While it is on, the device listens on a TCP port on the Wi-Fi and advertises it over mDNS, like any device with wireless debugging on. Connections are TLS-encrypted and only paired keys are accepted, unlike port 5555.
+1. **Wireless debugging** (Android 11 and later), only on Wi-Fi networks you have approved. While it is on, the device listens on a TCP port on that Wi-Fi and advertises it over mDNS, like any device with wireless debugging on. Connections are TLS-encrypted and only paired keys are accepted, unlike port 5555.
 2. **Port 5555** (`127.0.0.1:5555`), only if you opened it with `adb tcpip 5555`.
 
 To stop it, use **Stop recovery** on the card or in the ongoing notification. If you hid the card, turn on **Settings > Startup > Show Huawei recovery card** to bring it back.
@@ -29,10 +29,12 @@ To stop it, use **Stop recovery** on the card or in the ongoing notification. If
 
 Huawei removed the "Allow wireless debugging on this network?" dialog (so switching wireless debugging on snaps straight back off) and the pairing code screen, but kept the framework underneath. While the Huzuku server runs it has the shell's permissions, so Huzuku does what the missing screens did:
 
-- it trusts the Wi-Fi network you are on (`IAdbManager.allowWirelessDebugging`, the same as `adb shell service call adb 4 i32 1 s16 <BSSID>`) and switches wireless debugging on;
+- if you have approved the Wi-Fi network you are on, it trusts it (`IAdbManager.allowWirelessDebugging`, the same as `adb shell service call adb 4 i32 1 s16 <BSSID>`) and switches wireless debugging on;
 - if its key is not paired yet, it opens a pairing session with a code it chooses (`IAdbManager.enablePairingByQrCode`, `service call adb 9`) and pairs its own key.
 
 This runs whenever the server starts and whenever you connect to a Wi-Fi network while it runs. Pairing happens once; paired keys survive reboots.
+
+Huzuku never trusts a network on its own. The first time it sees a network, it posts a **Trust this Wi-Fi?** notification; only tapping **Trust** adds it (by BSSID) to Huzuku's approved list. Don't approve public or shared networks: anyone on them can see the wireless debugging port, even though they cannot connect without a paired key. **Settings > Startup > Forget trusted Wi-Fi networks** clears the list. Android itself keeps trusting a network until the next reboot, so to stop wireless debugging on it straight away, switch wireless debugging off or reboot.
 
 Only one pairing session is ever opened at a time. Opening a second one while the first is still waiting crashes `system_server` on Android 12 (a soft reboot), so attempts are serialised and spaced at least a minute apart.
 
@@ -42,7 +44,8 @@ Android 12 forgets trusted Wi-Fi networks at boot. It is an AOSP bug in `AdbDebu
 
 ### Things to know
 
-- Wireless debugging recovery only works on a Wi-Fi network that was trusted during the current boot. Connecting to a new network while Huzuku runs trusts that network too.
+- Wireless debugging recovery only works on a Wi-Fi network that was trusted during the current boot. Connecting to a network you have approved while Huzuku runs trusts it again; a new network waits until you tap **Trust**.
+- A mesh or multi-access-point network has a different BSSID per access point, so you may be asked once per access point.
 - `adb tcpip 5555` exposes ADB to every network the device joins, unencrypted. Strangers still need an authorized key, but anyone on the same network can make an "Allow USB debugging?" prompt appear, and tapping Allow by mistake gives them full ADB access. Use it only if you need recovery away from Wi-Fi, and keep ADB authorization enabled. The app never opens the port itself. It closes again at reboot.
 - Some builds never see their own wireless debugging port over mDNS, so Huzuku also remembers the last working port and scans local ports.
 - EMUI may still stop the foreground service. Allow the app to run in the background in the system settings (Settings > Battery > App launch: manage manually, all switches on).

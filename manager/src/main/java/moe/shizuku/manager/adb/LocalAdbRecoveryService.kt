@@ -49,8 +49,10 @@ class LocalAdbRecoveryService : Service() {
         private const val TAG = "LocalAdbRecovery"
         private const val ACTION_START = "com.acer51_doctom.huzuku.action.START_LOCAL_ADB_RECOVERY"
         private const val ACTION_STOP = "com.acer51_doctom.huzuku.action.STOP_LOCAL_ADB_RECOVERY"
+        private const val ACTION_TRUST_WIFI = "com.acer51_doctom.huzuku.action.TRUST_WIFI"
         private const val CHANNEL_ID = "local_adb_recovery"
         private const val NOTIFICATION_ID = 1002
+        private const val TRUST_PROMPT_NOTIFICATION_ID = 1003
         private const val CONNECT_TIMEOUT_MS = 3_000
         private const val READ_TIMEOUT_MS = 5_000
         private const val STARTUP_GRACE_MS = 15_000L
@@ -165,16 +167,20 @@ class LocalAdbRecoveryService : Service() {
      * restarted over wireless debugging instead of port 5555. Runs while the
      * server is up; skipped if it succeeded in the last minute.
      */
-    private fun setUpWirelessDebugging(reason: String) {
+    private fun setUpWirelessDebugging(reason: String, approveNew: Boolean = false) {
         if (!HuaweiWirelessAdb.isApplicable()) return
-        if (SystemClock.elapsedRealtime() - lastWirelessSetupOk < 60_000L && lastWirelessSetupOk != 0L) return
+        if (!approveNew && SystemClock.elapsedRealtime() - lastWirelessSetupOk < 60_000L && lastWirelessSetupOk != 0L) return
         if (wirelessSetupJob?.isActive == true) return
         wirelessSetupJob = scope.launch {
             try {
                 updateNotification(R.string.notification_tcp_recovery_wireless_setup)
-                val result = HuaweiWirelessAdb.setUp(this@LocalAdbRecoveryService)
+                val result = HuaweiWirelessAdb.setUp(this@LocalAdbRecoveryService, approveNew)
                 lastWirelessSetupOk = SystemClock.elapsedRealtime()
+                cancelTrustPrompt()
                 HuaweiWirelessAdb.recordStatus("set-up ($reason): $result")
+            } catch (e: HuaweiWirelessAdb.NetworkNotApprovedException) {
+                showTrustPrompt(e.ssid)
+                HuaweiWirelessAdb.recordStatus("set-up ($reason): this Wi-Fi is not trusted; tap Trust in the notification to use it")
             } catch (e: Exception) {
                 if (e is CancellationException) throw e
                 // Expected conditions (no Wi-Fi, untrusted network...) are IllegalStateException;
@@ -208,8 +214,19 @@ class LocalAdbRecoveryService : Service() {
             setEnabled(true)
         } else if (!isEnabled()) {
             Log.i(TAG, "onStartCommand: disabled by preference, stopping")
+            cancelTrustPrompt()
             stopSelf(startId)
             return START_NOT_STICKY
+        }
+
+        if (intent?.action == ACTION_TRUST_WIFI) {
+            // The user approved the current network from the prompt.
+            cancelTrustPrompt()
+            if (Shizuku.pingBinder()) {
+                setUpWirelessDebugging("approved", approveNew = true)
+            } else {
+                HuaweiWirelessAdb.recordStatus("could not trust this Wi-Fi: Huzuku is not running, start it over USB")
+            }
         }
 
         synchronized(notificationLock) {
@@ -410,6 +427,36 @@ class LocalAdbRecoveryService : Service() {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) PendingIntent.FLAG_IMMUTABLE else 0
         )
 
+    private fun showTrustPrompt(ssid: String?) {
+        synchronized(notificationLock) {
+            if (!notificationsAllowed) return
+            val trust = PendingIntent.getService(
+                this,
+                1,
+                Intent(this, LocalAdbRecoveryService::class.java).setAction(ACTION_TRUST_WIFI),
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) PendingIntent.FLAG_IMMUTABLE else 0
+            )
+            val text = if (ssid != null) getString(R.string.notification_trust_wifi_message_named, ssid)
+            else getString(R.string.notification_trust_wifi_message)
+            getSystemService(NotificationManager::class.java).notify(
+                TRUST_PROMPT_NOTIFICATION_ID,
+                NotificationCompat.Builder(this, CHANNEL_ID)
+                    .setSmallIcon(R.drawable.ic_wadb_24)
+                    .setContentTitle(getString(R.string.notification_trust_wifi_title))
+                    .setContentText(text)
+                    .setStyle(NotificationCompat.BigTextStyle().bigText(text))
+                    .setOnlyAlertOnce(true)
+                    .setAutoCancel(true)
+                    .addAction(R.drawable.ic_wadb_24, getString(R.string.notification_trust_wifi_action), trust)
+                    .build()
+            )
+        }
+    }
+
+    private fun cancelTrustPrompt() {
+        getSystemService(NotificationManager::class.java).cancel(TRUST_PROMPT_NOTIFICATION_ID)
+    }
+
     private fun updateNotification(message: Int) {
         synchronized(notificationLock) {
             if (!notificationsAllowed) return
@@ -424,6 +471,7 @@ class LocalAdbRecoveryService : Service() {
             ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
             // Also clears a notification left behind by a previous, killed instance.
             getSystemService(NotificationManager::class.java).cancel(NOTIFICATION_ID)
+            cancelTrustPrompt()
         }
     }
 

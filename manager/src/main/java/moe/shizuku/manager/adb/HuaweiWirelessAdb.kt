@@ -59,10 +59,28 @@ object HuaweiWirelessAdb {
         HuaweiUtils.isHuawei() && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
 
     const val KEY_LAST_STATUS = "huawei_wireless_adb_last_status"
+    private const val KEY_TRUSTED_NETWORKS = "huawei_wireless_adb_trusted_networks"
+
+    /** Thrown by [setUp] when the current Wi-Fi is not one the user has approved. */
+    class NetworkNotApprovedException(val ssid: String?) :
+        IllegalStateException("this Wi-Fi is not on Huzuku's trusted list")
 
     /** Result of [runShell]: the command's output and, when asked to wait for it,
      * whether the server's binder arrived before the timeout. */
     class ShellResult(val output: String, val binderUp: Boolean)
+
+    /** BSSIDs of the networks the user has approved for wireless debugging. */
+    fun trustedNetworks(): Set<String> =
+        ShizukuSettings.getPreferences().getStringSet(KEY_TRUSTED_NETWORKS, null).orEmpty()
+
+    fun forgetTrustedNetworks() {
+        ShizukuSettings.getPreferences().edit().remove(KEY_TRUSTED_NETWORKS).apply()
+    }
+
+    private fun addTrustedNetwork(bssid: String) {
+        ShizukuSettings.getPreferences().edit()
+            .putStringSet(KEY_TRUSTED_NETWORKS, trustedNetworks() + bssid).apply()
+    }
 
     fun isPaired(): Boolean = ShizukuSettings.getPreferences().getBoolean(KEY_PAIRED, false)
 
@@ -103,18 +121,26 @@ object HuaweiWirelessAdb {
      * Trusts the current Wi-Fi, switches wireless debugging on and pairs this app's
      * key if needed. Needs the server running. Blocks for several seconds; call off
      * the main thread. Returns a short status, throws with a readable message.
+     *
+     * Only networks the user has approved are trusted: unless [approveNew] is set
+     * (the user just tapped "Trust"), a network that is not on the list throws
+     * [NetworkNotApprovedException] without touching anything.
      */
-    fun setUp(context: Context): String {
+    fun setUp(context: Context, approveNew: Boolean = false): String {
         check(Shizuku.pingBinder()) { "Huzuku is not running" }
         check(isOnWifi(context)) { "not connected to Wi-Fi" }
 
         val bssids = currentBssids()
         check(bssids.isNotEmpty()) { "could not read the Wi-Fi network's BSSID" }
 
+        val approved = trustedNetworks()
+        val known = bssids.filter { it in approved }
+        if (known.isEmpty() && !approveNew) throw NetworkNotApprovedException(currentSsid())
+
         // dumpsys lists other access points too; the right one is the one whose
         // trust makes the setting stay on.
         var trusted: String? = null
-        for (bssid in bssids) {
+        for (bssid in known.ifEmpty { bssids }) {
             allowWirelessDebugging(bssid)
             shell("settings put global adb_wifi_enabled 1")
             if (waitFor(3_000L) { isWirelessDebuggingOn(context) }) {
@@ -123,6 +149,7 @@ object HuaweiWirelessAdb {
             }
         }
         checkNotNull(trusted) { "wireless debugging would not stay on for this network" }
+        addTrustedNetwork(trusted)
 
         var port = 0
         waitFor(5_000L) { wirelessPort().also { port = it } > 0 }
@@ -283,6 +310,14 @@ object HuaweiWirelessAdb {
             }
         }
         return result.take(3)
+    }
+
+    /** Name of the current network, for the prompt; null if the dump doesn't show it. */
+    private fun currentSsid(): String? = try {
+        Regex("mWifiInfo[^\\n]*?SSID: \"([^\"]+)\"").find(shell("dumpsys wifi"))
+            ?.groupValues?.get(1)?.takeIf { it.isNotBlank() && it != "<unknown ssid>" }
+    } catch (e: Exception) {
+        null
     }
 
     private fun matchesMask(address: String, mask: String): Boolean {
