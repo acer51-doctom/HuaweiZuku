@@ -3,6 +3,7 @@ package moe.shizuku.manager.adb
 import android.content.Context
 import android.os.Build
 import android.util.Log
+import androidx.annotation.RequiresApi
 import androidx.lifecycle.Observer
 import moe.shizuku.manager.ShizukuSettings
 import java.io.DataInputStream
@@ -13,14 +14,15 @@ import java.nio.ByteOrder
 import java.util.Collections
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * Finds the port of the wireless debugging (ADB over TLS) service on this device.
  *
- * mDNS is tried first, but some builds (seen on HarmonyOS 4.2) never see their own
- * advertisement even while a computer on the same network does. So the last port
- * that worked and a scan of the loopback ephemeral range are used as fallbacks.
- * Callers still have to check each candidate with a real ADB handshake.
+ * The last port that worked is tried first because checking it is instant, then mDNS.
+ * Some builds (seen on HarmonyOS 4.2) never see their own advertisement even while a
+ * computer on the same network does, so a scan of the loopback ephemeral range is the
+ * last resort. Callers still have to check each candidate with a real ADB handshake.
  */
 object WirelessAdbPort {
 
@@ -33,36 +35,34 @@ object WirelessAdbPort {
     private const val SCAN_THREADS = 32
     private const val SCAN_CONNECT_TIMEOUT_MS = 200
 
-    fun last(): Int = ShizukuSettings.getPreferences().getInt(KEY_LAST_PORT, 0)
+    fun last(): Int = ShizukuSettings.getLocalPreferences().getInt(KEY_LAST_PORT, 0)
 
     fun remember(port: Int) {
         if (port > 0 && port != last()) {
-            ShizukuSettings.getPreferences().edit().putInt(KEY_LAST_PORT, port).apply()
+            ShizukuSettings.getLocalPreferences().edit().putInt(KEY_LAST_PORT, port).apply()
         }
     }
 
-    /** Candidate ports, most likely first. Blocks; call off the main thread. */
-    fun candidates(context: Context, mdnsTimeoutMs: Long = 3_000L): List<Int> {
-        val ports = LinkedHashSet<Int>()
-        discover(context, AdbMdns.TLS_CONNECT, mdnsTimeoutMs)?.let { ports.add(it) }
-        last().takeIf { it > 0 && isOpen(it) }?.let { ports.add(it) }
-        if (ports.isEmpty()) {
-            ports.addAll(scanLoopback())
-        }
-        Log.d(TAG, "candidates: $ports")
-        return ports.toList()
-    }
+    /**
+     * Ports that answer like wireless debugging, most likely first. Lazy: the slower
+     * steps only run if the caller rejects the earlier ports. Iterating blocks; do it
+     * off the main thread.
+     */
+    @RequiresApi(Build.VERSION_CODES.R)
+    fun candidates(context: Context, mdnsTimeoutMs: Long = 3_000L): Sequence<Int> = sequence {
+        last().takeIf { it > 0 }?.let { yield(it) }
+        discover(context, AdbMdns.TLS_CONNECT, mdnsTimeoutMs)?.let { yield(it) }
+        yieldAll(scanLoopback())
+    }.distinct().filter { isAdbTls(it) }.onEach { Log.d(TAG, "candidate: $it") }
 
     /** One mDNS lookup of [serviceType] on this device, or null on timeout. */
+    @RequiresApi(Build.VERSION_CODES.R)
     fun discover(context: Context, serviceType: String, timeoutMs: Long): Int? {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return null
-        var found: Int? = null
+        if (timeoutMs <= 0) return null
+        val found = AtomicReference<Int?>()
         val latch = CountDownLatch(1)
         val mdns = AdbMdns(context, serviceType, Observer { port ->
-            if (port > 0 && found == null) {
-                found = port
-                latch.countDown()
-            }
+            if (port > 0 && found.compareAndSet(null, port)) latch.countDown()
         })
         try {
             mdns.start()
@@ -70,7 +70,7 @@ object WirelessAdbPort {
         } finally {
             mdns.stop()
         }
-        return found
+        return found.get()
     }
 
     /**
@@ -92,9 +92,10 @@ object WirelessAdbPort {
         return open.sorted()
     }
 
-    /** First candidate that answers like a wireless debugging port, or null. */
+    /** The most likely wireless debugging port, or null. Blocks; call off the main thread. */
+    @RequiresApi(Build.VERSION_CODES.R)
     fun find(context: Context, mdnsTimeoutMs: Long = 3_000L): Int? =
-        candidates(context, mdnsTimeoutMs).firstOrNull { isAdbTls(it) }
+        candidates(context, mdnsTimeoutMs).firstOrNull()
 
     /**
      * Quick check that [port] is adbd's TLS port: it answers our CNXN with STLS.

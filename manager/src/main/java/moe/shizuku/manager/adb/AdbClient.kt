@@ -19,6 +19,7 @@ import rikka.core.util.BuildUtils
 import java.io.Closeable
 import java.io.DataInputStream
 import java.io.DataOutputStream
+import java.io.IOException
 import java.net.InetSocketAddress
 import java.net.Socket
 import java.nio.ByteBuffer
@@ -27,12 +28,21 @@ import javax.net.ssl.SSLSocket
 
 private const val TAG = "AdbClient"
 
+// What adbd itself allows; A_MAXDATA asks for far less.
+private const val MAX_PAYLOAD = 1024 * 1024
+
+/**
+ * @param requireTls refuse a server that does not switch to TLS. Needed whenever [port] was
+ * found by scanning or mDNS: any app can listen there, and answering its plain A_AUTH would
+ * sign a token it may have taken from the real adbd on port 5555.
+ */
 class AdbClient(
     private val host: String,
     private val port: Int,
     private val key: AdbKey,
     private val connectTimeoutMs: Int = 0,
-    private val readTimeoutMs: Int = 0
+    private val readTimeoutMs: Int = 0,
+    private val requireTls: Boolean = false
 ) : Closeable {
 
     private lateinit var socket: Socket
@@ -59,6 +69,7 @@ class AdbClient(
         write(A_CNXN, A_VERSION, A_MAXDATA, "host::")
 
         var message = read()
+        if (requireTls && message.command != A_STLS) error("not a wireless debugging port")
         if (message.command == A_STLS) {
             if (!BuildUtils.atLeast29) {
                 error("Connect to adb with TLS is not supported before Android 9")
@@ -144,13 +155,12 @@ class AdbClient(
         val dataLength = buffer.int
         val checksum = buffer.int
         val magic = buffer.int
-        val data: ByteArray?
-        if (dataLength >= 0) {
-            data = ByteArray(dataLength)
-            inputStream.readFully(data, 0, dataLength)
-        } else {
-            data = null
+        // Check before allocating: something other than adbd may be on the other end.
+        if (magic != command.inv() || dataLength !in 0..MAX_PAYLOAD) {
+            throw IOException("not an ADB message")
         }
+        val data = ByteArray(dataLength)
+        inputStream.readFully(data, 0, dataLength)
         val message = AdbMessage(command, arg0, arg1, dataLength, checksum, magic, data)
         message.validateOrThrow()
         Log.d(TAG, "read ${message.toStringShort()}")

@@ -13,6 +13,7 @@ import androidx.fragment.app.FragmentActivity
 import moe.shizuku.manager.Helps
 import moe.shizuku.manager.R
 import moe.shizuku.manager.adb.AdbPairingTutorialActivity
+import moe.shizuku.manager.adb.HuaweiWirelessAdb
 import moe.shizuku.manager.databinding.HomeItemContainerBinding
 import moe.shizuku.manager.databinding.HomeStartWirelessAdbBinding
 import moe.shizuku.manager.ktx.toHtml
@@ -49,7 +50,12 @@ class StartWirelessAdbViewHolder(binding: HomeStartWirelessAdbBinding, root: Vie
                 onPairClicked(v.context)
             }
             binding.text1.movementMethod = LinkMovementMethod.getInstance()
-            binding.text1.text = context.getString(R.string.home_wireless_adb_description)
+            // The guide walks through settings that Huawei removed.
+            val isHuawei = HuaweiWirelessAdb.isApplicable()
+            binding.button3.isVisible = !isHuawei
+            binding.text1.text = context.getString(
+                if (isHuawei) R.string.home_wireless_adb_description_huawei else R.string.home_wireless_adb_description
+            )
                 .toHtml(HtmlCompat.FROM_HTML_OPTION_TRIM_WHITESPACE)
         } else {
             binding.text1.text = context.getString(R.string.home_wireless_adb_description_pre_11)

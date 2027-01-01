@@ -44,7 +44,7 @@ abstract class HomeActivity : AppBarActivity() {
     // Recovery can be stopped from its notification while this screen stays resumed.
     private val preferenceListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
         if (key == LocalAdbRecoveryService.KEY_ENABLED || key == HuaweiRecoveryViewHolder.KEY_DISMISSED
-            || key == HuaweiWirelessAdb.KEY_LAST_STATUS
+            || key == HuaweiWirelessAdb.KEY_LAST_STATUS || key == HuaweiWirelessAdb.KEY_PENDING_BSSID
         ) {
             adapter.updateData()
         }
@@ -82,6 +82,7 @@ abstract class HomeActivity : AppBarActivity() {
         Shizuku.addBinderReceivedListenerSticky(binderReceivedListener)
         Shizuku.addBinderDeadListener(binderDeadListener)
         ShizukuSettings.getPreferences().registerOnSharedPreferenceChangeListener(preferenceListener)
+        ShizukuSettings.getLocalPreferences().registerOnSharedPreferenceChangeListener(preferenceListener)
     }
 
     override fun onResume() {
@@ -99,6 +100,7 @@ abstract class HomeActivity : AppBarActivity() {
         Shizuku.removeBinderReceivedListener(binderReceivedListener)
         Shizuku.removeBinderDeadListener(binderDeadListener)
         ShizukuSettings.getPreferences().unregisterOnSharedPreferenceChangeListener(preferenceListener)
+        ShizukuSettings.getLocalPreferences().unregisterOnSharedPreferenceChangeListener(preferenceListener)
     }
 
     override fun onCreateOptionsMenu(menu: Menu): Boolean {

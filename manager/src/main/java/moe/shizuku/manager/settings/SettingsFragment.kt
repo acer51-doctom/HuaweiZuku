@@ -70,12 +70,12 @@ class SettingsFragment : PreferenceFragmentCompat() {
         fun updateForgetWifiSummary() {
             val count = HuaweiWirelessAdb.trustedNetworks().size
             forgetWifiPreference.isEnabled = count > 0
-            forgetWifiPreference.summary = if (count > 0) getString(R.string.settings_forget_trusted_wifi_summary, count)
+            forgetWifiPreference.summary = if (count > 0) resources.getQuantityString(R.plurals.settings_forget_trusted_wifi_summary, count, count)
             else getString(R.string.settings_forget_trusted_wifi_none)
         }
         updateForgetWifiSummary()
         forgetWifiPreference.setOnPreferenceClickListener {
-            HuaweiWirelessAdb.forgetTrustedNetworks()
+            HuaweiWirelessAdb.forgetTrustedNetworks(requireContext())
             updateForgetWifiSummary()
             Toast.makeText(context, R.string.settings_forget_trusted_wifi_done, Toast.LENGTH_LONG).show()
             true

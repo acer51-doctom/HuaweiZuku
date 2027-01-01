@@ -18,20 +18,24 @@ class AdbMdns(
     private val observer: Observer<Int>
 ) {
 
+    private var starting = false
     private var registered = false
     private var running = false
     private var serviceName: String? = null
     private val listener = DiscoveryListener(this)
     private val nsdManager: NsdManager = context.getSystemService(NsdManager::class.java)
 
+    @Synchronized
     fun start() {
         if (running) return
         running = true
-        if (!registered) {
+        if (!registered && !starting) {
+            starting = true
             nsdManager.discoverServices(serviceType, NsdManager.PROTOCOL_DNS_SD, listener)
         }
     }
 
+    @Synchronized
     fun stop() {
         if (!running) return
         running = false
@@ -40,10 +44,20 @@ class AdbMdns(
         }
     }
 
+    @Synchronized
     private fun onDiscoveryStart() {
+        starting = false
         registered = true
+        // stop() was called before discovery had started and could not stop it then.
+        if (!running) nsdManager.stopServiceDiscovery(listener)
     }
 
+    @Synchronized
+    private fun onDiscoveryStartFailed() {
+        starting = false
+    }
+
+    @Synchronized
     private fun onDiscoveryStop() {
         registered = false
     }
@@ -89,6 +103,8 @@ class AdbMdns(
 
         override fun onStartDiscoveryFailed(serviceType: String, errorCode: Int) {
             Log.v(TAG, "onStartDiscoveryFailed: $serviceType, $errorCode")
+
+            adbMdns.onDiscoveryStartFailed()
         }
 
         override fun onDiscoveryStopped(serviceType: String) {

@@ -24,10 +24,18 @@ public class ShizukuSettings {
     public static final String NIGHT_MODE = "night_mode";
     public static final String KEEP_START_ON_BOOT = "start_on_boot";
 
+    // State that only makes sense on this phone. Not listed in the backup rules, so never restored elsewhere.
+    private static final String LOCAL_NAME = "local";
+
     private static SharedPreferences sPreferences;
+    private static SharedPreferences sLocalPreferences;
 
     public static SharedPreferences getPreferences() {
         return sPreferences;
+    }
+
+    public static SharedPreferences getLocalPreferences() {
+        return sLocalPreferences;
     }
 
     @NonNull
@@ -56,9 +64,32 @@ public class ShizukuSettings {
 
     public static void initialize(Context context) {
         if (sPreferences == null) {
-            sPreferences = getSettingsStorageContext(context)
-                    .getSharedPreferences(NAME, Context.MODE_PRIVATE);
+            Context storageContext = getSettingsStorageContext(context);
+            sPreferences = storageContext.getSharedPreferences(NAME, Context.MODE_PRIVATE);
+            sLocalPreferences = storageContext.getSharedPreferences(LOCAL_NAME, Context.MODE_PRIVATE);
+            removeMovedKeys();
         }
+    }
+
+    /**
+     * Earlier builds kept these in the backed up preferences. They are dropped rather than
+     * moved: that trusted list could contain networks the user never approved, and the rest
+     * is worked out again the next time the server starts.
+     */
+    private static void removeMovedKeys() {
+        String[] keys = {
+                "huawei_wireless_adb_trusted_networks",
+                "huawei_wireless_adb_paired",
+                "huawei_wireless_adb_last_status",
+                "wireless_adb_last_port",
+        };
+        SharedPreferences.Editor editor = null;
+        for (String key : keys) {
+            if (!sPreferences.contains(key)) continue;
+            if (editor == null) editor = sPreferences.edit();
+            editor.remove(key);
+        }
+        if (editor != null) editor.apply();
     }
 
     @IntDef({

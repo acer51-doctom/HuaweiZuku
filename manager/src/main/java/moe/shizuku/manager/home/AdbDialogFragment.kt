@@ -11,10 +11,16 @@ import android.os.Bundle
 import android.provider.Settings
 import androidx.annotation.RequiresApi
 import androidx.appcompat.app.AlertDialog
+import androidx.core.view.isVisible
 import androidx.fragment.app.DialogFragment
 import androidx.fragment.app.FragmentManager
 import androidx.lifecycle.MutableLiveData
+import androidx.lifecycle.lifecycleScope
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import moe.shizuku.manager.R
 import moe.shizuku.manager.adb.AdbMdns
 import moe.shizuku.manager.adb.HuaweiWirelessAdb
@@ -39,11 +45,18 @@ class AdbDialogFragment : DialogFragment() {
 
         val port = EnvironmentUtils.getAdbTcpPort()
 
+        // Huawei removed the switch this dialog normally sends people to.
+        val isHuawei = HuaweiWirelessAdb.isApplicable()
+        if (isHuawei) {
+            binding.message.setText(R.string.dialog_adb_discovery_message_huawei)
+            binding.toggleHint.isVisible = false
+        }
+
         val builder = MaterialAlertDialogBuilder(context).apply {
             setTitle(R.string.dialog_adb_discovery)
             setView(binding.root)
             setNegativeButton(android.R.string.cancel, null)
-            setPositiveButton(R.string.development_settings, null)
+            if (!isHuawei) setPositiveButton(R.string.development_settings, null)
 
             if (port != -1) {
                 setNeutralButton("$port", null)
@@ -70,7 +83,7 @@ class AdbDialogFragment : DialogFragment() {
             Settings.Global.putLong(cr, "adb_allowed_connection_time", 0L)
         }
 
-        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE)?.setOnClickListener {
             val intent = Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS)
             intent.flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK
             intent.putExtra(":settings:fragment_args_key", "toggle_adb_wireless")
@@ -93,11 +106,15 @@ class AdbDialogFragment : DialogFragment() {
         // this dialog waiting forever. Fall back to the last port or a local scan.
         if (HuaweiWirelessAdb.isApplicable()) {
             val appContext = context.applicationContext
-            Thread {
-                Thread.sleep(3_000L)
-                if (port.value != null || !isAdded) return@Thread
-                WirelessAdbPort.find(appContext, mdnsTimeoutMs = 0L)?.let { port.postValue(it) }
-            }.start()
+            lifecycleScope.launch {
+                delay(3_000L)
+                // -1 means mDNS saw the service go away, so that is not a result either.
+                if ((port.value ?: 0) > 0) return@launch
+                val found = withContext(Dispatchers.IO) {
+                    WirelessAdbPort.find(appContext, mdnsTimeoutMs = 0L)
+                }
+                if (found != null && (port.value ?: 0) <= 0) port.value = found
+            }
         }
     }
 

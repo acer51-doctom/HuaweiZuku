@@ -21,11 +21,10 @@ import moe.shizuku.manager.adb.AdbKey
 import moe.shizuku.manager.adb.AdbMdns
 import moe.shizuku.manager.adb.LocalAdbRecoveryService
 import moe.shizuku.manager.adb.PreferenceAdbKeyStore
+import moe.shizuku.manager.adb.WirelessAdbPort
 import moe.shizuku.manager.starter.Starter
 import moe.shizuku.manager.utils.UserHandleCompat
 import rikka.shizuku.Shizuku
-import java.util.concurrent.CountDownLatch
-import java.util.concurrent.TimeUnit
 
 class BootCompleteReceiver : BroadcastReceiver() {
 
@@ -72,27 +71,25 @@ class BootCompleteReceiver : BroadcastReceiver() {
         Settings.Global.putLong(cr, "adb_allowed_connection_time", 0L)
         val pending = goAsync()
         CoroutineScope(Dispatchers.IO).launch {
-            val latch = CountDownLatch(1)
-            val adbMdns = AdbMdns(context, AdbMdns.TLS_CONNECT) { port ->
-                if (port <= 0) return@AdbMdns
-                try {
-                    val keystore = PreferenceAdbKeyStore(ShizukuSettings.getPreferences())
-                    val key = AdbKey(keystore, "Huzuku")
-                    val client = AdbClient("127.0.0.1", port, key)
-                    client.connect()
-                    client.shellCommand(Starter.internalCommand, null)
-                    Starter.awaitBinder()
-                    client.close()
-                } catch (_: Exception) {
+            // Keep the broadcast pending until the server is up, not just until the port is found.
+            try {
+                if (Settings.Global.getInt(cr, "adb_wifi_enabled", 0) == 1) {
+                    WirelessAdbPort.discover(context, AdbMdns.TLS_CONNECT, 3_000L)?.let { startOverTls(it) }
                 }
-                latch.countDown()
+            } catch (e: Exception) {
+                Log.w(AppConstants.TAG, "Start on boot over wireless debugging", e)
+            } finally {
+                pending.finish()
             }
-            if (Settings.Global.getInt(cr, "adb_wifi_enabled", 0) == 1) {
-                adbMdns.start()
-                latch.await(3, TimeUnit.SECONDS)
-                adbMdns.stop()
-            }
-            pending.finish()
+        }
+    }
+
+    private fun startOverTls(port: Int) {
+        val key = AdbKey(PreferenceAdbKeyStore(ShizukuSettings.getPreferences()), "Huzuku")
+        AdbClient("127.0.0.1", port, key, 3_000, 5_000, requireTls = true).use { client ->
+            client.connect()
+            client.shellCommand(Starter.internalCommand, null)
+            Starter.awaitBinder()
         }
     }
 }

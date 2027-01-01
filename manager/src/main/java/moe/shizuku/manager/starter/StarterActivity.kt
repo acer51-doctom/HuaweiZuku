@@ -20,6 +20,7 @@ import moe.shizuku.manager.adb.AdbKeyException
 import moe.shizuku.manager.adb.PreferenceAdbKeyStore
 import moe.shizuku.manager.app.AppBarActivity
 import moe.shizuku.manager.databinding.StarterActivityBinding
+import moe.shizuku.manager.utils.EnvironmentUtils
 import rikka.lifecycle.Resource
 import rikka.lifecycle.Status
 import rikka.lifecycle.viewModels
@@ -178,7 +179,9 @@ private class ViewModel(context: Context, root: Boolean, host: String?, port: In
                 return@launch
             }
 
-            AdbClient(host, port, key).runCatching {
+            // Any other port is supposed to be wireless debugging.
+            val requireTls = port != EnvironmentUtils.getAdbTcpPort()
+            AdbClient(host, port, key, requireTls = requireTls).runCatching {
                 connect()
                 shellCommand(Starter.internalCommand) {
                     sb.append(String(it))

@@ -151,9 +151,13 @@ static void start_server(const char *path, const char *main_class, const char *p
             if (have_pipe) {
                 close(sync_pipe[1]);
                 struct pollfd pfd = {sync_pipe[0], POLLIN, 0};
-                if (poll(&pfd, 1, 2000) > 0) {
+                if (TEMP_FAILURE_RETRY(poll(&pfd, 1, 2000)) > 0) {
                     char ready;
-                    read(sync_pipe[0], &ready, 1);
+                    // End of file instead of a byte: the child died before it got that far.
+                    if (TEMP_FAILURE_RETRY(read(sync_pipe[0], &ready, 1)) != 1) {
+                        perrorf("fatal: server process died before it started\n");
+                        exit(EXIT_FATAL_FORK);
+                    }
                 } else {
                     printf("warn: server did not confirm its session in time\n");
                 }

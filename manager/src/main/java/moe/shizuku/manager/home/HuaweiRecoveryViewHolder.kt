@@ -12,6 +12,7 @@ import moe.shizuku.manager.R
 import moe.shizuku.manager.ShizukuSettings
 import moe.shizuku.manager.adb.HuaweiWirelessAdb
 import moe.shizuku.manager.adb.LocalAdbRecoveryService
+import moe.shizuku.manager.adb.WifiNetwork
 import moe.shizuku.manager.databinding.HomeHuaweiRecoveryBinding
 import moe.shizuku.manager.databinding.HomeItemContainerBinding
 import moe.shizuku.manager.starter.Starter
@@ -21,6 +22,7 @@ import rikka.core.util.ClipboardUtils
 import rikka.html.text.HtmlCompat
 import rikka.recyclerview.BaseViewHolder
 import rikka.recyclerview.BaseViewHolder.Creator
+import rikka.shizuku.Shizuku
 
 class HuaweiRecoveryViewHolder(binding: HomeHuaweiRecoveryBinding, root: View) :
     BaseViewHolder<Any?>(root) {
@@ -49,7 +51,23 @@ class HuaweiRecoveryViewHolder(binding: HomeHuaweiRecoveryBinding, root: View) :
         }
     }
 
-    private enum class CardState { PITCH, ACTIVE, PORT_CLOSED }
+    private enum class CardState {
+        PITCH,
+        ACTIVE,
+        /** On a Wi-Fi network the user has not approved yet. */
+        NEEDS_TRUST,
+        /** The server runs, but could not be restarted until Wi-Fi is back. */
+        NO_WIFI,
+        /** The server runs, but wireless debugging is not set up (yet). */
+        NOT_READY,
+        /** The server is down and only a start over USB helps. */
+        PORT_CLOSED,
+        /** The same before Android 11, where port 5555 is the only route. */
+        PORT_CLOSED_LEGACY
+    }
+
+    private var state = CardState.PITCH
+    private var pendingNetwork: WifiNetwork? = null
 
     private val titleView = binding.title
     private val textView = binding.text1
@@ -64,21 +82,31 @@ class HuaweiRecoveryViewHolder(binding: HomeHuaweiRecoveryBinding, root: View) :
         dismissView.setOnClickListener { onDismiss() }
     }
 
-    private fun currentState(): CardState {
-        val enabled = LocalAdbRecoveryService.isEnabled()
-        if (!enabled) return CardState.PITCH
-        val wirelessReady = HuaweiWirelessAdb.isApplicable() && HuaweiWirelessAdb.isPaired()
-                && HuaweiWirelessAdb.isWirelessDebuggingOn(itemView.context)
-        if (!wirelessReady && EnvironmentUtils.getAdbTcpPort() <= 0) return CardState.PORT_CLOSED
-        return CardState.ACTIVE
+    private fun currentState(context: Context): CardState {
+        if (!LocalAdbRecoveryService.isEnabled()) return CardState.PITCH
+        val portOpen = EnvironmentUtils.getAdbTcpPort() > 0
+        if (!HuaweiWirelessAdb.isApplicable()) {
+            return if (portOpen) CardState.ACTIVE else CardState.PORT_CLOSED_LEGACY
+        }
+
+        val running = Shizuku.pingBinder()
+        if (running && HuaweiWirelessAdb.pendingNetwork != null) return CardState.NEEDS_TRUST
+        if (portOpen || (HuaweiWirelessAdb.isPaired() && HuaweiWirelessAdb.isWirelessDebuggingOn(context))) {
+            return CardState.ACTIVE
+        }
+        if (!running) return CardState.PORT_CLOSED
+        return if (HuaweiWirelessAdb.isOnWifi(context)) CardState.NOT_READY else CardState.NO_WIFI
     }
 
     override fun onBind() {
         super.onBind()
-        val state = currentState()
-        // While the port is closed the card offers "Stop recovery" and can't be dismissed.
-        button2.isVisible = state == CardState.PORT_CLOSED
-        dismissView.isVisible = state != CardState.PORT_CLOSED
+        state = currentState(itemView.context)
+        pendingNetwork = HuaweiWirelessAdb.pendingNetwork
+        // While the card asks for something it offers "Stop recovery" and can't be dismissed.
+        val needsAction = state == CardState.PORT_CLOSED || state == CardState.PORT_CLOSED_LEGACY
+                || state == CardState.NEEDS_TRUST
+        button2.isVisible = needsAction
+        dismissView.isVisible = !needsAction
         when (state) {
             CardState.PITCH -> {
                 titleView.setText(R.string.home_huawei_recovery_title)
@@ -90,9 +118,31 @@ class HuaweiRecoveryViewHolder(binding: HomeHuaweiRecoveryBinding, root: View) :
                 textView.setText(R.string.home_huawei_recovery_active_message)
                 button1.setText(R.string.home_huawei_recovery_stop)
             }
+            CardState.NEEDS_TRUST -> {
+                val ssid = pendingNetwork?.ssid
+                titleView.setText(R.string.notification_trust_wifi_title)
+                textView.text = if (ssid != null) itemView.context.getString(R.string.notification_trust_wifi_message_named, ssid)
+                else itemView.context.getString(R.string.notification_trust_wifi_message)
+                button1.setText(R.string.notification_trust_wifi_action)
+            }
+            CardState.NO_WIFI -> {
+                titleView.setText(R.string.home_huawei_recovery_no_wifi_title)
+                textView.setText(R.string.home_huawei_recovery_no_wifi_message)
+                button1.setText(R.string.home_huawei_recovery_stop)
+            }
+            CardState.NOT_READY -> {
+                titleView.setText(R.string.home_huawei_recovery_not_ready_title)
+                textView.setText(R.string.home_huawei_recovery_not_ready_message)
+                button1.setText(R.string.home_huawei_recovery_stop)
+            }
             CardState.PORT_CLOSED -> {
                 titleView.setText(R.string.home_huawei_recovery_port_closed_title)
                 textView.setText(R.string.home_huawei_recovery_port_closed_message)
+                button1.setText(R.string.home_huawei_recovery_show_command)
+            }
+            CardState.PORT_CLOSED_LEGACY -> {
+                titleView.setText(R.string.home_huawei_recovery_port_closed_legacy_title)
+                textView.setText(R.string.home_huawei_recovery_port_closed_legacy_message)
                 button1.setText(R.string.home_huawei_recovery_show_command)
             }
         }
@@ -106,10 +156,12 @@ class HuaweiRecoveryViewHolder(binding: HomeHuaweiRecoveryBinding, root: View) :
     }
 
     private fun onPrimary(context: Context) {
-        when (currentState()) {
+        // What the card showed when it was tapped, not what has become true since.
+        when (state) {
             CardState.PITCH -> confirmEnable(context)
-            CardState.ACTIVE -> confirmStop(context)
-            CardState.PORT_CLOSED -> showCommandDialog(context)
+            CardState.ACTIVE, CardState.NO_WIFI, CardState.NOT_READY -> confirmStop(context)
+            CardState.NEEDS_TRUST -> pendingNetwork?.let { LocalAdbRecoveryService.trust(context, it.bssid) }
+            CardState.PORT_CLOSED, CardState.PORT_CLOSED_LEGACY -> showCommandDialog(context)
         }
     }
 
@@ -146,11 +198,16 @@ class HuaweiRecoveryViewHolder(binding: HomeHuaweiRecoveryBinding, root: View) :
     }
 
     private fun showCommandDialog(context: Context) {
-        val cmd = Starter.adbCommand
+        val legacy = state == CardState.PORT_CLOSED_LEGACY
+        val cmd = if (legacy) Starter.adbTcpipCommand() else Starter.adbCommand
         MaterialAlertDialogBuilder(context)
-            .setTitle(R.string.home_huawei_recovery_port_closed_title)
+            .setTitle(
+                if (legacy) R.string.home_huawei_recovery_port_closed_legacy_title
+                else R.string.home_huawei_recovery_port_closed_title
+            )
             .setMessage(
-                context.getString(R.string.home_huawei_recovery_command_message, cmd, Starter.adbTcpipCommand())
+                (if (legacy) context.getString(R.string.home_huawei_recovery_command_legacy_message, cmd)
+                else context.getString(R.string.home_huawei_recovery_command_message, cmd, Starter.adbTcpipCommand()))
                     .toHtml(HtmlCompat.FROM_HTML_OPTION_TRIM_WHITESPACE)
             )
             .setPositiveButton(R.string.home_adb_dialog_view_command_copy_button) { _, _ ->
