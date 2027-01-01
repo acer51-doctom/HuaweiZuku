@@ -251,18 +251,39 @@ object HuaweiWirelessAdb {
     }
 
     /**
-     * BSSIDs in `dumpsys wifi`, most frequent first. Huawei masks BSSIDs in the
-     * usual WifiInfo lines, but a few lines carry them in full.
+     * Candidate BSSIDs of the current network from `dumpsys wifi`, best first.
+     *
+     * Huawei masks BSSIDs in the "bssid" lines (bc:f8:**:**:57:5a), at least early
+     * after boot, but full addresses still appear elsewhere in the dump, e.g. next to
+     * the SSID in signal lists. Unmasked "bssid" lines are used first; otherwise the
+     * masked BSSID of the connection is matched against every full address.
      */
     private fun currentBssids(): List<String> {
-        val regex = Regex("bssid[=: ]+([0-9a-f]{2}(?::[0-9a-f]{2}){5})", RegexOption.IGNORE_CASE)
-        return regex.findAll(shell("dumpsys wifi"))
-            .map { it.groupValues[1].lowercase() }
-            .filter { it != "00:00:00:00:00:00" && it != "02:00:00:00:00:00" && it != "ff:ff:ff:ff:ff:ff" }
+        val dump = shell("dumpsys wifi").lowercase()
+        val ignored = setOf("00:00:00:00:00:00", "02:00:00:00:00:00", "ff:ff:ff:ff:ff:ff")
+
+        val labelled = Regex("bssid[=: ]+([0-9a-f*]{2}(?::[0-9a-f*]{2}){5})")
+            .findAll(dump).map { it.groupValues[1] }
+            .filter { !it.startsWith("00:00:") }
             .groupingBy { it }.eachCount()
-            .entries.sortedByDescending { it.value }
-            .take(3)
-            .map { it.key }
+            .entries.sortedByDescending { it.value }.map { it.key }
+
+        val result = LinkedHashSet<String>()
+        labelled.filter { '*' !in it && it !in ignored }.take(3).forEach { result.add(it) }
+        if (result.isEmpty()) {
+            val full = Regex("(?<![0-9a-f:])([0-9a-f]{2}(?::[0-9a-f]{2}){5})(?!:?[0-9a-f])")
+                .findAll(dump).map { it.groupValues[1] }.filter { it !in ignored }.toSet()
+            for (mask in labelled.filter { '*' in it }.take(3)) {
+                full.filter { matchesMask(it, mask) }.forEach { result.add(it) }
+            }
+        }
+        return result.take(3)
+    }
+
+    private fun matchesMask(address: String, mask: String): Boolean {
+        val a = address.split(':')
+        val m = mask.split(':')
+        return a.size == 6 && m.size == 6 && a.indices.all { m[it] == "**" || m[it] == a[it] }
     }
 
     /** Runs a command in the server's shell and returns its output. */
