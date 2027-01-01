@@ -58,7 +58,7 @@ object HuaweiWirelessAdb {
     fun isApplicable(): Boolean =
         HuaweiUtils.isHuawei() && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
 
-    private const val KEY_LAST_STATUS = "huawei_wireless_adb_last_status"
+    const val KEY_LAST_STATUS = "huawei_wireless_adb_last_status"
 
     fun isPaired(): Boolean = ShizukuSettings.getPreferences().getBoolean(KEY_PAIRED, false)
 

@@ -53,6 +53,7 @@ class HuaweiRecoveryViewHolder(binding: HomeHuaweiRecoveryBinding, root: View) :
 
     private val titleView = binding.title
     private val textView = binding.text1
+    private val lastStatusView = binding.lastStatus
     private val button1 = binding.button1
     private val button2 = binding.button2
     private val dismissView = binding.dismiss
@@ -94,6 +95,13 @@ class HuaweiRecoveryViewHolder(binding: HomeHuaweiRecoveryBinding, root: View) :
                 textView.setText(R.string.home_huawei_recovery_port_closed_message)
                 button1.setText(R.string.home_huawei_recovery_show_command)
             }
+        }
+        // What recovery last did; Huawei drops app logs, so this is the only place users see it.
+        val lastStatus = HuaweiWirelessAdb.lastStatus()
+            .takeIf { state != CardState.PITCH && HuaweiWirelessAdb.isApplicable() }
+        lastStatusView.isVisible = lastStatus != null
+        if (lastStatus != null) {
+            lastStatusView.text = itemView.context.getString(R.string.home_huawei_recovery_last_status, lastStatus)
         }
     }
 

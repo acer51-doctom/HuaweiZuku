@@ -38,6 +38,7 @@
 
     <string name="home_huawei_recovery_port_closed_title">Start Huzuku over USB</string>
     <string name="home_huawei_recovery_port_closed_message">Automatic recovery is enabled but has no ADB connection to use. If you just rebooted, this is expected: Android 12 forgets the trusted Wi-Fi network at boot. Start Huzuku over USB once to resume; it then trusts this Wi-Fi again by itself.</string>
+    <string name="home_huawei_recovery_last_status">Last: %1$s</string>
     <string name="home_huawei_recovery_show_command">Show command</string>
     <string name="home_huawei_recovery_command_message"><![CDATA[Run this from a computer with the device connected over USB:<br><br><font face=\"monospace\">%1$s</font><br><br>Huzuku then trusts the current Wi-Fi for wireless debugging and keeps restarting itself until the next reboot.<br><br>Optional fallback for when you are away from that Wi-Fi (exposes port 5555 to every network you join):<br><br><font face=\"monospace\">%2$s</font>]]></string>
 

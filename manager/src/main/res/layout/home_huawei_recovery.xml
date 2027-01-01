@@ -40,6 +40,20 @@
         android:layout_marginBottom="24dp"
         tools:text="@string/home_huawei_recovery_message" />
 
+    <TextView
+        android:id="@+id/last_status"
+        style="@style/CardContent"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="-12dp"
+        android:layout_marginBottom="24dp"
+        android:alpha="0.7"
+        android:textIsSelectable="true"
+        android:textSize="12sp"
+        android:visibility="gone"
+        tools:text="Last: 2027-01-01 02:41:10 restarted the server over wireless debugging"
+        tools:visibility="visible" />
+
     <com.google.android.material.button.MaterialButton
         android:id="@android:id/button1"
         style="@style/CardButton"

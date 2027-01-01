@@ -13,6 +13,7 @@ import android.view.MenuItem
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import moe.shizuku.manager.R
 import moe.shizuku.manager.ShizukuSettings
+import moe.shizuku.manager.adb.HuaweiWirelessAdb
 import moe.shizuku.manager.adb.LocalAdbRecoveryService
 import moe.shizuku.manager.app.AppBarActivity
 import moe.shizuku.manager.databinding.AboutDialogBinding
@@ -42,7 +43,9 @@ abstract class HomeActivity : AppBarActivity() {
 
     // Recovery can be stopped from its notification while this screen stays resumed.
     private val preferenceListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
-        if (key == LocalAdbRecoveryService.KEY_ENABLED || key == HuaweiRecoveryViewHolder.KEY_DISMISSED) {
+        if (key == LocalAdbRecoveryService.KEY_ENABLED || key == HuaweiRecoveryViewHolder.KEY_DISMISSED
+            || key == HuaweiWirelessAdb.KEY_LAST_STATUS
+        ) {
             adapter.updateData()
         }
     }
