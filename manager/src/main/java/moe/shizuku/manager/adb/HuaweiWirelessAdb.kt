@@ -4,7 +4,6 @@ import android.content.Context
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.os.Build
-import android.os.Parcel
 import android.os.ParcelFileDescriptor
 import android.os.SystemClock
 import android.provider.Settings
@@ -14,7 +13,6 @@ import moe.shizuku.manager.starter.Starter
 import moe.shizuku.manager.utils.HuaweiUtils
 import moe.shizuku.server.IShizukuService
 import rikka.shizuku.Shizuku
-import rikka.shizuku.ShizukuBinderWrapper
 import rikka.shizuku.SystemServiceHelper
 import java.security.SecureRandom
 
@@ -40,7 +38,6 @@ object HuaweiWirelessAdb {
 
     private const val TAG = "HuaweiWirelessAdb"
 
-    private const val ADB_MANAGER = "android.debug.IAdbManager"
     private const val ADB_MANAGER_STUB = "android.debug.IAdbManager\$Stub"
 
     // Used when the generated Stub constants cannot be read. AOSP 11 and 12
@@ -61,7 +58,20 @@ object HuaweiWirelessAdb {
     fun isApplicable(): Boolean =
         HuaweiUtils.isHuawei() && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
 
+    private const val KEY_LAST_STATUS = "huawei_wireless_adb_last_status"
+
     fun isPaired(): Boolean = ShizukuSettings.getPreferences().getBoolean(KEY_PAIRED, false)
+
+    /** Outcome of the last set-up or restart attempt, for the UI (and for debugging on
+     * builds that drop app logs). */
+    fun lastStatus(): String? = ShizukuSettings.getPreferences().getString(KEY_LAST_STATUS, null)
+
+    fun recordStatus(status: String) {
+        val line = java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss", java.util.Locale.ROOT)
+            .format(java.util.Date()) + " " + status
+        Log.i(TAG, line)
+        ShizukuSettings.getPreferences().edit().putString(KEY_LAST_STATUS, line).apply()
+    }
 
     private fun setPaired(paired: Boolean) {
         ShizukuSettings.getPreferences().edit().putBoolean(KEY_PAIRED, paired).apply()
@@ -183,10 +193,7 @@ object HuaweiWirelessAdb {
 
             val before = WirelessAdbPort.scanLoopback().toSet()
             val code = String.format("%06d", SecureRandom().nextInt(1_000_000))
-            adbCall("enablePairingByQrCode", TX_ENABLE_PAIRING_BY_QR_CODE) {
-                writeString(PAIRING_SERVICE_NAME)
-                writeString(code)
-            }
+            serviceCall("enablePairingByQrCode", TX_ENABLE_PAIRING_BY_QR_CODE, "s16", PAIRING_SERVICE_NAME, "s16", code)
             try {
                 val port = WirelessAdbPort.discover(context, AdbMdns.TLS_PAIRING, 3_000L)
                     ?: (WirelessAdbPort.scanLoopback() - before - knownPort).firstOrNull()
@@ -197,7 +204,7 @@ object HuaweiWirelessAdb {
             } catch (e: Exception) {
                 // Close our session so a later attempt never opens a second one.
                 try {
-                    adbCall("disablePairing", TX_DISABLE_PAIRING) {}
+                    serviceCall("disablePairing", TX_DISABLE_PAIRING)
                 } catch (e2: Exception) {
                     Log.w(TAG, "disablePairing", e2)
                 }
@@ -208,39 +215,33 @@ object HuaweiWirelessAdb {
 
     private fun allowWirelessDebugging(bssid: String) {
         // allowWirelessDebugging(boolean alwaysAllow, String bssid)
-        adbCall("allowWirelessDebugging", TX_ALLOW_WIRELESS_DEBUGGING) {
-            writeInt(1)
-            writeString(bssid)
-        }
+        serviceCall("allowWirelessDebugging", TX_ALLOW_WIRELESS_DEBUGGING, "i32", "1", "s16", bssid)
     }
 
     private fun wirelessPort(): Int = try {
-        adbCall("getAdbWirelessPort", TX_GET_ADB_WIRELESS_PORT, {}) { readInt() }
+        // Reply: "Result: Parcel(00000000 00009017 ...)" = no exception, then the int.
+        serviceCall("getAdbWirelessPort", TX_GET_ADB_WIRELESS_PORT)
+            .split(Regex("\\s+")).getOrNull(1)?.toLongOrNull(16)?.toInt() ?: 0
     } catch (e: Exception) {
         Log.w(TAG, "getAdbWirelessPort", e)
         0
     }
 
-    private fun adbCall(method: String, fallback: Int, write: Parcel.() -> Unit) {
-        adbCall(method, fallback, write) { }
-    }
-
-    private fun <T> adbCall(method: String, fallback: Int, write: Parcel.() -> Unit, read: Parcel.() -> T): T {
-        val binder = ShizukuBinderWrapper(SystemServiceHelper.getSystemService("adb"))
+    /**
+     * Calls IAdbManager through `service call adb` in the server's shell. Apps may
+     * not look up the "adb" service themselves (SELinux), so a ShizukuBinderWrapper
+     * around it cannot be built from the app. Arguments must be plain tokens.
+     * Returns the reply's hex words; throws if the reply carries an exception.
+     */
+    private fun serviceCall(method: String, fallback: Int, vararg args: String): String {
+        require(args.all { it.matches(Regex("[A-Za-z0-9:._-]+")) }) { "unsafe service call argument" }
         @Suppress("DEPRECATION")
         val code = SystemServiceHelper.getTransactionCode(ADB_MANAGER_STUB, method) ?: fallback
-        val data = Parcel.obtain()
-        val reply = Parcel.obtain()
-        try {
-            data.writeInterfaceToken(ADB_MANAGER)
-            data.write()
-            binder.transact(code, data, reply, 0)
-            reply.readException()
-            return reply.read()
-        } finally {
-            data.recycle()
-            reply.recycle()
-        }
+        val out = shell("service call adb $code ${args.joinToString(" ")}")
+        val words = Regex("Parcel\\(\\s*([0-9a-fA-F ]+)").find(out)?.groupValues?.get(1)?.trim()
+            ?: error("unexpected reply to $method: ${out.trim()}")
+        check(words.startsWith("00000000")) { "$method failed: ${out.trim()}" }
+        return words
     }
 
     /**

@@ -174,10 +174,11 @@ class LocalAdbRecoveryService : Service() {
                 updateNotification(R.string.notification_tcp_recovery_wireless_setup)
                 val result = HuaweiWirelessAdb.setUp(this@LocalAdbRecoveryService)
                 lastWirelessSetupOk = SystemClock.elapsedRealtime()
-                Log.i(TAG, "wireless debugging ($reason): $result")
+                HuaweiWirelessAdb.recordStatus("set-up ($reason): $result")
             } catch (e: Exception) {
                 if (e is CancellationException) throw e
-                Log.w(TAG, "wireless debugging setup failed ($reason): ${e.message}")
+                HuaweiWirelessAdb.recordStatus("set-up failed ($reason): ${e.message ?: e}" +
+                        " at " + e.stackTrace.take(4).joinToString(" < ") { "${it.className.substringAfterLast('.')}.${it.methodName}:${it.lineNumber}" })
             } finally {
                 wakeups.trySend(Unit)
             }
@@ -327,9 +328,11 @@ class LocalAdbRecoveryService : Service() {
             && HuaweiWirelessAdb.isOnWifi(this)
         ) {
             try {
-                return HuaweiWirelessAdb.runShell(this, command, holdUntilBinder)
+                val output = HuaweiWirelessAdb.runShell(this, command, holdUntilBinder)
+                if (holdUntilBinder) HuaweiWirelessAdb.recordStatus("restarted the server over wireless debugging")
+                return output
             } catch (e: Exception) {
-                Log.i(TAG, "wireless debugging unavailable (${e.message}), trying port $PORT")
+                HuaweiWirelessAdb.recordStatus("wireless debugging unavailable (${e.message ?: e}), trying port $PORT")
             }
         }
         val output = ByteArrayOutputStream()
