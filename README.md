@@ -6,28 +6,46 @@ This project is to write a fix for the following issue: adb gets reset after unp
 
 ## How to make it work (Huawei/EMUI/HarmonyOS 2-4.3)
 1. Plug your device in your computer. Make sure to have USB Debugging and ADB in Charge Only mode enabled.
-2. Open a Terminal window and execute the following command: `adb tcpip 5555`
-3. Enable automatic recovery.
-4. Execute the command given in Huzuku
-5. Unplug. Huzuku will stop before picking up again and restarting.
+2. Open Huzuku and tap **Enable recovery** on the Huawei card.
+3. Start Huzuku over USB with the command Huzuku shows (`adb shell .../libshizuku.so`).
+4. Optional: run `adb tcpip 5555` as a fallback for when you are away from your Wi-Fi (see the risks below).
+5. Unplug. Huzuku may stop for a moment before picking up again and restarting.
+
+After every reboot, repeat step 3 (and step 4 if you use it).
 
 Please read below what it does to understand the risks and info! <br>
 Huzuku still works like normal Shizuku on non EMUI or HarmonyOS devices.
 
 ## Automatic recovery on Huawei devices
 
-On Huawei devices (EMUI and HarmonyOS before NEXT), the home screen shows a card that lets you turn on automatic recovery. While it is on, a foreground service watches the Huzuku server and, if it exits, reconnects to ADB at `127.0.0.1:5555` and starts it again.
+On Huawei devices (EMUI and HarmonyOS before NEXT), the home screen shows a card that lets you turn on automatic recovery. While it is on, a foreground service watches the Huzuku server and, if it exits, reconnects to ADB on the device itself and starts it again. It tries two routes, in this order:
 
-1. Connect the device to a computer and run `adb tcpip 5555`.
-2. Open the app and tap **Enable recovery** on the Huawei card.
+1. **Wireless debugging** (Android 11 and later), encrypted and paired. Nothing is opened to the network.
+2. **Port 5555** (`127.0.0.1:5555`), only if you opened it with `adb tcpip 5555`.
 
 To stop it, use **Stop recovery** on the card or in the ongoing notification. If you hid the card, turn on **Settings > Startup > Show Huawei recovery card** to bring it back.
 
-Things to know:
+### How wireless debugging is set up
 
-- `adb tcpip 5555` may expose ADB to other devices on the network. Use trusted networks and keep ADB authorization enabled. The app does not open the port or disable authorization itself.
-- After a reboot the port is closed, so run `adb tcpip 5555` again.
-- EMUI may still stop the foreground service. Allow the app to run in the background in the system settings.
+Huawei removed the "Allow wireless debugging on this network?" dialog (so switching wireless debugging on snaps straight back off) and the pairing code screen, but kept the framework underneath. While the Huzuku server runs it has the shell's permissions, so Huzuku does what the missing screens did:
+
+- it trusts the Wi-Fi network you are on (`IAdbManager.allowWirelessDebugging`, the same as `adb shell service call adb 4 i32 1 s16 <BSSID>`) and switches wireless debugging on;
+- if its key is not paired yet, it opens a pairing session with a code it chooses (`IAdbManager.enablePairingByQrCode`, `service call adb 9`) and pairs its own key.
+
+This runs whenever the server starts and whenever you connect to a Wi-Fi network while it runs. Pairing happens once; paired keys survive reboots.
+
+Only one pairing session is ever opened at a time. Opening a second one while the first is still waiting crashes `system_server` on Android 12 (a soft reboot), so attempts are serialised and spaced at least a minute apart.
+
+### Why a reboot always needs USB
+
+Android 12 forgets trusted Wi-Fi networks at boot. It is an AOSP bug in `AdbDebuggingManager`'s key store loader (AOSP bug 236299256), fixed in Android 13 but not backported by Huawei, and it cannot be worked around without root. Until the network is trusted again, wireless debugging cannot be switched on, so after every reboot Huzuku has to be started over USB once. From then on it recovers by itself until the next reboot.
+
+### Things to know
+
+- Wireless debugging recovery only works on a Wi-Fi network that was trusted during the current boot. Connecting to a new network while Huzuku runs trusts that network too.
+- `adb tcpip 5555` exposes ADB to every network the device joins, unencrypted. Strangers still need an authorized key, but anyone on the same network can make an "Allow USB debugging?" prompt appear, and tapping Allow by mistake gives them full ADB access. Use it only if you need recovery away from Wi-Fi, and keep ADB authorization enabled. The app never opens the port itself. It closes again at reboot.
+- Some builds never see their own wireless debugging port over mDNS, so Huzuku also remembers the last working port and scans local ports.
+- EMUI may still stop the foreground service. Allow the app to run in the background in the system settings (Settings > Battery > App launch: manage manually, all switches on).
 
 ## Names that still say "Shizuku"
 
