@@ -27,27 +27,28 @@
 
     <!-- Home - Huawei automatic recovery -->
     <string name="home_huawei_recovery_title">Huzuku stops on Huawei / HarmonyOS</string>
-    <string name="home_huawei_recovery_message">On EMUI and pre-NEXT HarmonyOS, Huzuku\'s server is killed every time the USB cable is unplugged from a computer. Huzuku can stay alive by reconnecting over local ADB whenever it dies.\n\nThis needs <b>adb tcpip 5555</b> to be run once from a computer. Running it exposes ADB to your Wi-Fi network — keep ADB authorization enabled and stay on trusted networks.</string>
+    <string name="home_huawei_recovery_message">On EMUI and pre-NEXT HarmonyOS, Huzuku\'s server is killed every time the USB cable is unplugged from a computer. Huzuku can stay alive by reconnecting over local ADB whenever it dies.\n\nOn Android 11 and later it uses wireless debugging: after Huzuku is started over USB, it trusts the current Wi-Fi network and pairs by itself. Nothing is opened to the network.\n\nOptionally, run <b>adb tcpip 5555</b> once from a computer as a fallback for when you are away from that Wi-Fi. Port 5555 is exposed to every network you join — keep ADB authorization enabled and stay on trusted networks.</string>
     <string name="home_huawei_recovery_confirm_message">Enable automatic recovery? A foreground notification will stay in your shade so the service isn\'t killed by EMUI\'s background policy. You can also allow Huzuku to run in the background from the system settings.</string>
     <string name="home_huawei_recovery_enable">Enable recovery</string>
     <string name="home_huawei_recovery_dismiss">Don\'t show again</string>
     <string name="home_huawei_recovery_stop">Stop recovery</string>
     <string name="home_huawei_recovery_disable_message">Stop monitoring and automatic recovery?</string>
     <string name="home_huawei_recovery_active_title">Automatic recovery is on</string>
-    <string name="home_huawei_recovery_active_message">Huzuku will be restarted over local ADB whenever its server exits. The ongoing notification shows the live status.\n\nStopping Huzuku manually from the menu above also stops this. Huzuku might stop for a second or two before running again when this is turned on. </string>
+    <string name="home_huawei_recovery_active_message">Huzuku will be restarted over wireless debugging (or port 5555, if open) whenever its server exits. The ongoing notification shows the live status.\n\nStopping Huzuku manually from the menu above also stops this. Huzuku might stop for a second or two before running again when this is turned on. </string>
 
-    <string name="home_huawei_recovery_port_closed_title">Open port 5555 again</string>
-    <string name="home_huawei_recovery_port_closed_message">Automatic recovery is enabled but port 5555 is closed. If you just rebooted, this is expected — run <b>adb tcpip 5555</b> from a computer once to resume.</string>
+    <string name="home_huawei_recovery_port_closed_title">Start Huzuku over USB</string>
+    <string name="home_huawei_recovery_port_closed_message">Automatic recovery is enabled but has no ADB connection to use. If you just rebooted, this is expected: Android 12 forgets the trusted Wi-Fi network at boot. Start Huzuku over USB once to resume; it then trusts this Wi-Fi again by itself.</string>
     <string name="home_huawei_recovery_show_command">Show command</string>
-    <string name="home_huawei_recovery_command_message"><![CDATA[Run this from a computer with the device connected over USB:<br><br><font face=\"monospace\">%1$s</font><br><br>Then unplug the cable. Huzuku will keep restarting itself as long as port 5555 stays open.]]></string>
+    <string name="home_huawei_recovery_command_message"><![CDATA[Run this from a computer with the device connected over USB:<br><br><font face=\"monospace\">%1$s</font><br><br>Huzuku then trusts the current Wi-Fi for wireless debugging and keeps restarting itself until the next reboot.<br><br>Optional fallback for when you are away from that Wi-Fi (exposes port 5555 to every network you join):<br><br><font face=\"monospace\">%2$s</font>]]></string>
 
     <string name="notification_channel_tcp_recovery">Automatic recovery</string>
     <string name="notification_tcp_recovery_title">Huzuku automatic recovery</string>
     <string name="notification_tcp_recovery_running">Huzuku is running; watching for server exit.</string>
     <string name="notification_tcp_recovery_waiting_server">A Huzuku process exists; waiting for its service.</string>
-    <string name="notification_tcp_recovery_waiting_adb">Waiting for ADB at 127.0.0.1:5555.</string>
-    <string name="notification_tcp_recovery_port_closed">Port 5555 is closed. Run adb tcpip 5555 from a computer.</string>
+    <string name="notification_tcp_recovery_waiting_adb">Waiting for wireless debugging or ADB on port 5555.</string>
+    <string name="notification_tcp_recovery_port_closed">No ADB connection. Start Huzuku over USB once (needed after every reboot).</string>
     <string name="notification_tcp_recovery_starting">Starting Huzuku through local ADB.</string>
+    <string name="notification_tcp_recovery_wireless_setup">Trusting this Wi-Fi for wireless debugging.</string>
 
     <!-- Adb -->
     <string name="dialog_adb_discovery">Searching for wireless debugging service</string>

@@ -8,6 +8,10 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.os.Build
 import android.os.IBinder
 import android.os.SystemClock
@@ -117,7 +121,20 @@ class LocalAdbRecoveryService : Service() {
     private val binderReceivedListener = Shizuku.OnBinderReceivedListener {
         Log.i(TAG, "binder received — Huzuku is up")
         wakeups.trySend(Unit)
+        setUpWirelessDebugging("server up")
     }
+
+    // A new Wi-Fi network has to be trusted before wireless debugging works on it,
+    // and that needs the server, so do it while the server is up.
+    private val wifiCallback = object : ConnectivityManager.NetworkCallback() {
+        override fun onAvailable(network: Network) {
+            if (Shizuku.pingBinder()) setUpWirelessDebugging("wifi connected")
+        }
+    }
+
+    private var wirelessSetupJob: Job? = null
+    @Volatile
+    private var lastWirelessSetupOk = 0L
 
     private val binderDeadListener = Shizuku.OnBinderDeadListener {
         Log.w(TAG, "binder dead — Huzuku server exited, scheduling recovery")
@@ -130,6 +147,36 @@ class LocalAdbRecoveryService : Service() {
         createNotificationChannel()
         Shizuku.addBinderReceivedListenerSticky(binderReceivedListener)
         Shizuku.addBinderDeadListener(binderDeadListener)
+        if (HuaweiWirelessAdb.isApplicable()) {
+            getSystemService(ConnectivityManager::class.java).registerNetworkCallback(
+                NetworkRequest.Builder().addTransportType(NetworkCapabilities.TRANSPORT_WIFI).build(),
+                wifiCallback
+            )
+        }
+    }
+
+    /**
+     * Trusts the current Wi-Fi and pairs if needed, so the server can later be
+     * restarted over wireless debugging instead of port 5555. Runs while the
+     * server is up; skipped if it succeeded in the last minute.
+     */
+    private fun setUpWirelessDebugging(reason: String) {
+        if (!HuaweiWirelessAdb.isApplicable()) return
+        if (SystemClock.elapsedRealtime() - lastWirelessSetupOk < 60_000L && lastWirelessSetupOk != 0L) return
+        if (wirelessSetupJob?.isActive == true) return
+        wirelessSetupJob = scope.launch {
+            try {
+                updateNotification(R.string.notification_tcp_recovery_wireless_setup)
+                val result = HuaweiWirelessAdb.setUp(this@LocalAdbRecoveryService)
+                lastWirelessSetupOk = SystemClock.elapsedRealtime()
+                Log.i(TAG, "wireless debugging ($reason): $result")
+            } catch (e: Exception) {
+                if (e is CancellationException) throw e
+                Log.w(TAG, "wireless debugging setup failed ($reason): ${e.message}")
+            } finally {
+                wakeups.trySend(Unit)
+            }
+        }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -266,7 +313,20 @@ class LocalAdbRecoveryService : Service() {
         runAdbShell(START_IF_ABSENT_COMMAND, holdUntilBinder = true)
     }
 
+    /**
+     * Runs a command through local ADB: wireless debugging first (encrypted, needs
+     * the Wi-Fi to have been trusted this boot), then port 5555 if it is open.
+     */
     private suspend fun runAdbShell(command: String, holdUntilBinder: Boolean = false): String {
+        if (HuaweiWirelessAdb.isApplicable() && HuaweiWirelessAdb.isPaired()
+            && HuaweiWirelessAdb.isOnWifi(this)
+        ) {
+            try {
+                return HuaweiWirelessAdb.runShell(this, command, holdUntilBinder)
+            } catch (e: Exception) {
+                Log.i(TAG, "wireless debugging unavailable (${e.message}), trying port $PORT")
+            }
+        }
         val output = ByteArrayOutputStream()
         val key = AdbKey(PreferenceAdbKeyStore(ShizukuSettings.getPreferences()), "Huzuku")
         AdbClient(
@@ -352,6 +412,12 @@ class LocalAdbRecoveryService : Service() {
         Log.i(TAG, "onDestroy")
         Shizuku.removeBinderReceivedListener(binderReceivedListener)
         Shizuku.removeBinderDeadListener(binderDeadListener)
+        if (HuaweiWirelessAdb.isApplicable()) {
+            try {
+                getSystemService(ConnectivityManager::class.java).unregisterNetworkCallback(wifiCallback)
+            } catch (_: Exception) {
+            }
+        }
         scope.cancel()
         removeNotification()
         wakeups.close()

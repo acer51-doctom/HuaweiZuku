@@ -10,12 +10,15 @@ import androidx.core.view.isVisible
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import moe.shizuku.manager.R
 import moe.shizuku.manager.ShizukuSettings
+import moe.shizuku.manager.adb.HuaweiWirelessAdb
 import moe.shizuku.manager.adb.LocalAdbRecoveryService
 import moe.shizuku.manager.databinding.HomeHuaweiRecoveryBinding
 import moe.shizuku.manager.databinding.HomeItemContainerBinding
 import moe.shizuku.manager.starter.Starter
 import moe.shizuku.manager.utils.EnvironmentUtils
+import moe.shizuku.manager.ktx.toHtml
 import rikka.core.util.ClipboardUtils
+import rikka.html.text.HtmlCompat
 import rikka.recyclerview.BaseViewHolder
 import rikka.recyclerview.BaseViewHolder.Creator
 
@@ -63,7 +66,9 @@ class HuaweiRecoveryViewHolder(binding: HomeHuaweiRecoveryBinding, root: View) :
     private fun currentState(): CardState {
         val enabled = LocalAdbRecoveryService.isEnabled()
         if (!enabled) return CardState.PITCH
-        if (EnvironmentUtils.getAdbTcpPort() <= 0) return CardState.PORT_CLOSED
+        val wirelessReady = HuaweiWirelessAdb.isApplicable() && HuaweiWirelessAdb.isPaired()
+                && HuaweiWirelessAdb.isWirelessDebuggingOn(itemView.context)
+        if (!wirelessReady && EnvironmentUtils.getAdbTcpPort() <= 0) return CardState.PORT_CLOSED
         return CardState.ACTIVE
     }
 
@@ -133,10 +138,13 @@ class HuaweiRecoveryViewHolder(binding: HomeHuaweiRecoveryBinding, root: View) :
     }
 
     private fun showCommandDialog(context: Context) {
-        val cmd = Starter.adbTcpipCommand()
+        val cmd = Starter.adbCommand
         MaterialAlertDialogBuilder(context)
             .setTitle(R.string.home_huawei_recovery_port_closed_title)
-            .setMessage(context.getString(R.string.home_huawei_recovery_command_message, cmd))
+            .setMessage(
+                context.getString(R.string.home_huawei_recovery_command_message, cmd, Starter.adbTcpipCommand())
+                    .toHtml(HtmlCompat.FROM_HTML_OPTION_TRIM_WHITESPACE)
+            )
             .setPositiveButton(R.string.home_adb_dialog_view_command_copy_button) { _, _ ->
                 if (ClipboardUtils.put(context, cmd)) {
                     Toast.makeText(
