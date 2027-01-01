@@ -17,6 +17,8 @@ import androidx.lifecycle.MutableLiveData
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import moe.shizuku.manager.R
 import moe.shizuku.manager.adb.AdbMdns
+import moe.shizuku.manager.adb.HuaweiWirelessAdb
+import moe.shizuku.manager.adb.WirelessAdbPort
 import moe.shizuku.manager.databinding.AdbDialogBinding
 import moe.shizuku.manager.starter.StarterActivity
 import moe.shizuku.manager.utils.EnvironmentUtils
@@ -85,6 +87,17 @@ class AdbDialogFragment : DialogFragment() {
         port.observe(this) {
             if (it > 65535 || it < 1) return@observe
             startAndDismiss(it)
+        }
+
+        // Some Huawei builds never see their own port over mDNS, which would leave
+        // this dialog waiting forever. Fall back to the last port or a local scan.
+        if (HuaweiWirelessAdb.isApplicable()) {
+            val appContext = context.applicationContext
+            Thread {
+                Thread.sleep(3_000L)
+                if (port.value != null || !isAdded) return@Thread
+                WirelessAdbPort.find(appContext, mdnsTimeoutMs = 0L)?.let { port.postValue(it) }
+            }.start()
         }
     }
 

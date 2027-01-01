@@ -5,8 +5,11 @@ import android.os.Build
 import android.util.Log
 import androidx.lifecycle.Observer
 import moe.shizuku.manager.ShizukuSettings
+import java.io.DataInputStream
 import java.net.InetSocketAddress
 import java.net.Socket
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import java.util.Collections
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -87,6 +90,30 @@ object WirelessAdbPort {
         }
         threads.forEach { it.join() }
         return open.sorted()
+    }
+
+    /** First candidate that answers like a wireless debugging port, or null. */
+    fun find(context: Context, mdnsTimeoutMs: Long = 3_000L): Int? =
+        candidates(context, mdnsTimeoutMs).firstOrNull { isAdbTls(it) }
+
+    /**
+     * Quick check that [port] is adbd's TLS port: it answers our CNXN with STLS.
+     * Does not authenticate, so it works before pairing too.
+     */
+    fun isAdbTls(port: Int): Boolean = try {
+        Socket().use { socket ->
+            socket.connect(InetSocketAddress("127.0.0.1", port), 1_000)
+            socket.soTimeout = 1_500
+            socket.getOutputStream().apply {
+                write(AdbMessage(AdbProtocol.A_CNXN, AdbProtocol.A_VERSION, AdbProtocol.A_MAXDATA, "host::").toByteArray())
+                flush()
+            }
+            val header = ByteArray(AdbMessage.HEADER_LENGTH)
+            DataInputStream(socket.getInputStream()).readFully(header)
+            ByteBuffer.wrap(header).order(ByteOrder.LITTLE_ENDIAN).int == AdbProtocol.A_STLS
+        }
+    } catch (e: Exception) {
+        false
     }
 
     fun isOpen(port: Int): Boolean = try {
