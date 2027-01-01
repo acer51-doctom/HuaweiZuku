@@ -148,10 +148,15 @@ class LocalAdbRecoveryService : Service() {
         Shizuku.addBinderReceivedListenerSticky(binderReceivedListener)
         Shizuku.addBinderDeadListener(binderDeadListener)
         if (HuaweiWirelessAdb.isApplicable()) {
-            getSystemService(ConnectivityManager::class.java).registerNetworkCallback(
-                NetworkRequest.Builder().addTransportType(NetworkCapabilities.TRANSPORT_WIFI).build(),
-                wifiCallback
-            )
+            try {
+                getSystemService(ConnectivityManager::class.java).registerNetworkCallback(
+                    NetworkRequest.Builder().addTransportType(NetworkCapabilities.TRANSPORT_WIFI).build(),
+                    wifiCallback
+                )
+            } catch (e: Exception) {
+                // Only means new networks are not trusted automatically; never fail the service.
+                Log.w(TAG, "could not watch Wi-Fi", e)
+            }
         }
     }
 

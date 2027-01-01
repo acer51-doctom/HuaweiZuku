@@ -70,10 +70,11 @@ object HuaweiWirelessAdb {
     fun isWirelessDebuggingOn(context: Context): Boolean =
         Settings.Global.getInt(context.contentResolver, "adb_wifi_enabled", 0) == 1
 
-    fun isOnWifi(context: Context): Boolean {
+    fun isOnWifi(context: Context): Boolean = try {
         val cm = context.getSystemService(ConnectivityManager::class.java)
-        val caps = cm.getNetworkCapabilities(cm.activeNetwork) ?: return false
-        return caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
+        cm.getNetworkCapabilities(cm.activeNetwork)?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
+    } catch (e: SecurityException) {
+        false
     }
 
     private fun key() = AdbKey(PreferenceAdbKeyStore(ShizukuSettings.getPreferences()), "Huzuku")
