@@ -177,8 +177,11 @@ class LocalAdbRecoveryService : Service() {
                 HuaweiWirelessAdb.recordStatus("set-up ($reason): $result")
             } catch (e: Exception) {
                 if (e is CancellationException) throw e
-                HuaweiWirelessAdb.recordStatus("set-up failed ($reason): ${e.message ?: e}" +
-                        " at " + e.stackTrace.take(4).joinToString(" < ") { "${it.className.substringAfterLast('.')}.${it.methodName}:${it.lineNumber}" })
+                // Expected conditions (no Wi-Fi, untrusted network...) are IllegalStateException;
+                // anything else gets its location, since some builds drop this app's logs.
+                val where = if (e is IllegalStateException) "" else " at " + e.stackTrace.take(4)
+                    .joinToString(" < ") { "${it.className.substringAfterLast('.')}.${it.methodName}:${it.lineNumber}" }
+                HuaweiWirelessAdb.recordStatus("set-up failed ($reason): ${e.message ?: e}$where")
             } finally {
                 wakeups.trySend(Unit)
             }
@@ -351,6 +354,9 @@ class LocalAdbRecoveryService : Service() {
                 }
             }
             if (holdUntilBinder) Starter.awaitBinder()
+        }
+        if (holdUntilBinder && HuaweiWirelessAdb.isApplicable()) {
+            HuaweiWirelessAdb.recordStatus("restarted the server over port $PORT")
         }
         return String(output.toByteArray(), StandardCharsets.UTF_8)
     }

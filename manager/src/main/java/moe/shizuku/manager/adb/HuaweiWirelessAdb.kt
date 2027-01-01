@@ -80,9 +80,15 @@ object HuaweiWirelessAdb {
     fun isWirelessDebuggingOn(context: Context): Boolean =
         Settings.Global.getInt(context.contentResolver, "adb_wifi_enabled", 0) == 1
 
+    /**
+     * Whether any connected network is Wi-Fi. Not only the default network: Huawei's
+     * Wi-Fi+ can make mobile data the default while Wi-Fi stays connected, and
+     * wireless debugging still works then.
+     */
     fun isOnWifi(context: Context): Boolean = try {
         val cm = context.getSystemService(ConnectivityManager::class.java)
-        cm.getNetworkCapabilities(cm.activeNetwork)?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
+        @Suppress("DEPRECATION")
+        cm.allNetworks.any { cm.getNetworkCapabilities(it)?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true }
     } catch (e: SecurityException) {
         false
     }
