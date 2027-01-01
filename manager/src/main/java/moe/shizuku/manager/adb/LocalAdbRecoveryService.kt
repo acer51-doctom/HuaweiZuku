@@ -263,10 +263,10 @@ class LocalAdbRecoveryService : Service() {
     }
 
     private suspend fun startServerIfAbsent() {
-        runAdbShell(START_IF_ABSENT_COMMAND)
+        runAdbShell(START_IF_ABSENT_COMMAND, holdUntilBinder = true)
     }
 
-    private suspend fun runAdbShell(command: String): String {
+    private suspend fun runAdbShell(command: String, holdUntilBinder: Boolean = false): String {
         val output = ByteArrayOutputStream()
         val key = AdbKey(PreferenceAdbKeyStore(ShizukuSettings.getPreferences()), "Huzuku")
         AdbClient(
@@ -282,6 +282,7 @@ class LocalAdbRecoveryService : Service() {
                     output.write(data, 0, minOf(data.size, 16_384 - output.size()))
                 }
             }
+            if (holdUntilBinder) Starter.awaitBinder()
         }
         return String(output.toByteArray(), StandardCharsets.UTF_8)
     }

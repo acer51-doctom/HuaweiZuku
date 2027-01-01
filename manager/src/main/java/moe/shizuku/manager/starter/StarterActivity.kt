@@ -184,6 +184,7 @@ private class ViewModel(context: Context, root: Boolean, host: String?, port: In
                     sb.append(String(it))
                     postResult()
                 }
+                Starter.awaitBinder()
                 close()
             }.onFailure {
                 it.printStackTrace()

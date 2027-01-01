@@ -81,6 +81,7 @@ class BootCompleteReceiver : BroadcastReceiver() {
                     val client = AdbClient("127.0.0.1", port, key)
                     client.connect()
                     client.shellCommand(Starter.internalCommand, null)
+                    Starter.awaitBinder()
                     client.close()
                 } catch (_: Exception) {
                 }
